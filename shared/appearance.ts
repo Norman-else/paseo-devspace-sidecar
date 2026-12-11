@@ -45,6 +45,6 @@ export function codeReviewPalette(surface: string) {
   const base = background ?? [33, 33, 33];
   const lift = (amount: number) => "#" + base.map((channel) => Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, "0")).join("");
   return dark
-    ? { dark, background: lift(0), header: lift(0.06), hover: lift(0.1), border: lift(0.12), added: "#0f3419", removed: "#3d1419", addedMarker: "#00bc7d", removedMarker: "#f0506e", selected: "#1e3a5f", selectedMarker: "#4f9cff" }
-    : { dark, background: surface, header: surface, hover: surface, border: "#d8d8d8", added: "#e6f2e4", removed: "#f8e5e2", addedMarker: "#2b873c", removedMarker: "#bd4350" , selected: "#dbeafe", selectedMarker: "#2563eb" };
+    ? { dark, background: lift(0), header: lift(0.06), hover: lift(0.1), border: lift(0.12), added: "#0f3419", removed: "#3d1419", addedMarker: "#00bc7d", removedMarker: "#f0506e", selected: "#1e3a5f", selectedMarker: "#4f9cff", raised: lift(0.15), raisedHover: lift(0.24), raisedBorder: lift(0.3), shadow: "0 8px 24px rgba(0,0,0,0.55)" }
+    : { dark, background: surface, header: surface, hover: surface, border: "#d8d8d8", added: "#e6f2e4", removed: "#f8e5e2", addedMarker: "#2b873c", removedMarker: "#bd4350" , selected: "#dbeafe", selectedMarker: "#2563eb", raised: "#ffffff", raisedHover: "#eef1f4", raisedBorder: "#d0d7de", shadow: "0 8px 24px rgba(31,35,40,0.16)" };
 }

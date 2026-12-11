@@ -34,5 +34,7 @@ test("code review follows the theme surface with lifted layers, saturated change
   for (const palette of [black, codeReviewPalette("#212121"), codeReviewPalette("#141b18"), light]) {
     for (const fill of [palette.background, palette.added, palette.removed]) assert.notEqual(palette.selected, fill);
     assert.notEqual(palette.selectedMarker, palette.addedMarker); assert.notEqual(palette.selectedMarker, palette.removedMarker);
+    assert.notEqual(palette.raisedBorder, palette.raised); assert.notEqual(palette.raisedHover, palette.raised);
+    if (palette.dark) for (const fill of [palette.background, palette.added, palette.removed, palette.selected]) assert.notEqual(palette.raised, fill, "the floating toolbar stands out from the code under it");
   }
 });
