@@ -7,7 +7,7 @@ import type { ReviewRow } from "../shared/review";
 import { useMessages } from "./messages";
 import { syntaxPalette } from "../shared/syntax";
 import { FileTypeIcon } from "./file-icon";
-import { codeReviewPalette, diffBackground, SELECTION_HANDLE_WIDTH, type CodeAppearance } from "../shared/appearance";
+import { codeReviewPalette, SELECTION_HANDLE_WIDTH, type CodeAppearance } from "../shared/appearance";
 import { codeSelectionProps, selectionHandleProps } from "./web";
 import type { LineSelection } from "../shared/selection";
 
@@ -74,18 +74,21 @@ export function CodeLine({ row, colors, typography, onHeight, selection, onSelec
   const add = line.kind === "add", remove = line.kind === "remove";
   const number = selection?.side === "old" ? line.old : line.next;
   const selected = selection?.path === row.path && number !== undefined && number >= Math.min(selection.start, selection.end) && number <= Math.max(selection.start, selection.end);
-  const handleActive = hovered || selected && (number === selection?.start || number === selection?.end);
+  // One "+" at a time. With a pointer it follows the hovered line (the drag end while dragging); a new drag replaces
+  // the selection, so the range ends need no handles. Touch has no hover: the handle marks where the selection ends.
+  const touch = compact || Platform.OS !== "web";
+  const handleActive = touch ? selected && number === selection?.end : hovered;
   const tone = add ? reviewPalette.addedMarker : remove ? reviewPalette.removedMarker : colors.foregroundMuted;
   const palette = syntaxPalette(reviewPalette.dark, colors.foreground);
   const handleSide = line.next === undefined ? "old" : "new", handleLine = (line.next ?? line.old)!;
   return <View {...codeSelectionProps(selectionScope, row.path, line.old, line.next)} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)} onLayout={(event) => onHeight(event.nativeEvent.layout.height)} style={{ minHeight: lineHeight, flexDirection: "row", alignItems: "flex-start", paddingRight: 8,
-    backgroundColor: selected ? diffBackground(colors.accent, reviewPalette.background) : add ? reviewPalette.added : remove ? reviewPalette.removed : reviewPalette.background, borderLeftWidth: 3, borderLeftColor: selected ? colors.accent : match ? colors.statusWarning : add || remove ? tone : "transparent" }}>
+    backgroundColor: selected ? reviewPalette.selected : add ? reviewPalette.added : remove ? reviewPalette.removed : reviewPalette.background, borderLeftWidth: 3, borderLeftColor: selected ? reviewPalette.selectedMarker : match ? colors.statusWarning : add || remove ? tone : "transparent" }}>
     <View {...selectionHandleProps} accessible accessibilityRole="button" accessibilityLabel={t("dragCodeSelection", { path: row.path, line: handleLine, side: t(handleSide === "old" ? "versionOld" : "versionNew") })} accessibilityActions={[{ name: "activate" }]} onAccessibilityTap={() => onSelect?.(handleSide, handleLine)} onAccessibilityAction={() => onSelect?.(handleSide, handleLine)}
       onStartShouldSetResponder={() => !!onDragStart} onMoveShouldSetResponder={() => !!onDragStart} onResponderTerminationRequest={() => false}
       onResponderGrant={(event) => { event.preventDefault(); const pageY = event.nativeEvent.pageY; onDragStart?.(row.path, handleSide, handleLine, pageY); }}
       onResponderMove={(event) => { event.preventDefault(); const pageY = event.nativeEvent.pageY; onDragMove?.(pageY); }} onResponderRelease={() => onDragEnd?.()} onResponderTerminate={() => onDragEnd?.()}
       style={{ ...nonSelectingStyle, width: SELECTION_HANDLE_WIDTH, height: lineHeight, flexShrink: 0, alignItems: "center", justifyContent: "center", opacity: handleActive || compact || Platform.OS !== "web" ? 1 : 0 }}>
-      <View pointerEvents="none" style={{ width: 18, height: 18, borderRadius: 3, backgroundColor: handleActive ? colors.statusSuccess : "transparent", alignItems: "center", justifyContent: "center" }}><Icon name="Plus" size={12} color={handleActive ? colors.surface0 : colors.statusSuccess} /></View>
+      <View pointerEvents="none" style={{ width: 18, height: 18, borderRadius: 3, backgroundColor: handleActive ? reviewPalette.selectedMarker : "transparent", alignItems: "center", justifyContent: "center" }}><Icon name="Plus" size={12} color={handleActive ? "#ffffff" : reviewPalette.selectedMarker} /></View>
     </View>
     {(["old", "new"] as const).map((side) => <Pressable key={side} accessibilityRole="button" accessibilityLabel={t("selectCodeLine", { path: row.path, line: side === "old" ? line.old ?? "" : line.next ?? "", side: t(side === "old" ? "versionOld" : "versionNew") })} disabled={!onSelect || (side === "old" ? line.old : line.next) === undefined} onPress={() => onSelect?.(side, (side === "old" ? line.old : line.next)!)} style={{ ...nonSelectingStyle, width: gutterCellWidth, minHeight: lineHeight, flexShrink: 0 }}><Text selectable={false} style={{ textAlign: "right", paddingRight: 6, lineHeight, color: selected ? colors.foreground : colors.foregroundMuted, fontFamily, fontSize: gutterFontSize, userSelect: "none" }}>{(side === "old" ? line.old : line.next) ?? ""}</Text></Pressable>)}
     <Text selectable={false} style={{ width: markerWidth, flexShrink: 0, lineHeight, color: tone, fontFamily, fontSize, userSelect: "none" }}>{add ? "+" : remove ? "−" : " "}</Text>

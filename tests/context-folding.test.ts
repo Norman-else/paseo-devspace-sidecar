@@ -30,4 +30,9 @@ test("code review follows the theme surface with lifted layers, saturated change
   assert.notEqual(dark.addedMarker, dark.added); assert.notEqual(dark.removedMarker, dark.removed);
   const light = codeReviewPalette("#fafafa");
   assert.equal(light.background, "#fafafa"); assert.notEqual(light.added, light.removed); assert.notEqual(light.added, light.background);
+  // Selected lines must stand out from every row fill on black, grey and light surfaces.
+  for (const palette of [black, codeReviewPalette("#212121"), codeReviewPalette("#141b18"), light]) {
+    for (const fill of [palette.background, palette.added, palette.removed]) assert.notEqual(palette.selected, fill);
+    assert.notEqual(palette.selectedMarker, palette.addedMarker); assert.notEqual(palette.selectedMarker, palette.removedMarker);
+  }
 });
