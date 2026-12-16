@@ -361,6 +361,22 @@ test("resolveFileTarget verifies VPS file existence before returning vps_file on
     statLocal: async () => "missing",
   });
   assert.deepEqual(typo, { status: "not_found" });
+
+  const winPaseo = makeFakePaseo({
+    cwd: "C:\\Users\\vps\\app",
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+    ],
+  });
+  const realWinVps = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "scripts/vps-only.ps1:4",
+    mode: "remote",
+    request,
+    paseo: winPaseo,
+    statLocal: async (p) => (p === "C:\\Users\\vps\\app\\scripts\\vps-only.ps1" ? "file" : "missing"),
+  });
+  assert.deepEqual(realWinVps, { status: "vps_file", path: "C:\\Users\\vps\\app\\scripts\\vps-only.ps1", lineStart: 4 });
 });
 
 test("resolveFileTarget falls back to files-read and publishTurnFiles skips cleanly when project-host sidecar lacks files-stat", async () => {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { posix, win32 } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { devspaceWorkspaceIds, rankedWorkspaces, workspaceSchema, type BridgeRequest, type Workspace } from "../shared/diff";
@@ -100,6 +100,14 @@ function resolveRelativeFromBase(basePath: string | undefined, targetPath: strin
 
 function stripLeadingDotSlash(path: string): string {
   return path.replace(/^(?:\.\/)+/, "");
+}
+
+function resolveCwdPath(cwd: string, relPath: string): string {
+  const cleanRel = stripLeadingDotSlash(relPath);
+  if (/^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\")) {
+    return win32.resolve(cwd, cleanRel);
+  }
+  return posix.resolve(cwd, cleanRel);
 }
 
 function relativeCandidatesForWorkspace(targetPath: string, workspace: Workspace): string[] {
@@ -292,7 +300,7 @@ export async function resolveFileTarget(input: {
     const timelineAgent = (timeline as { agent?: { cwd?: string } | null } | null)?.agent;
     const cwd = timelineAgent?.cwd ?? (await input.paseo.agents.ref(input.agentId).refresh().catch(() => null))?.agent?.cwd;
     if (cwd) {
-      const vpsPath = resolve(cwd, stripLeadingDotSlash(parsed.path));
+      const vpsPath = resolveCwdPath(cwd, parsed.path);
       if ((await statLocal(vpsPath)) === "file") {
         return fileResolveResultSchema.parse({ status: "vps_file", path: vpsPath, ...lines });
       }
