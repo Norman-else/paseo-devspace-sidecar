@@ -97,6 +97,7 @@ export const en = {
   emptyFileChange: "Empty file added or removed.",
   prNotAssociated: "PR is no longer associated with this workspace.",
   filterScope: "Current comparison", allFilesDescription: "Show every changed file in this comparison.", unreviewedDescription: "Not marked as viewed, or modified again since viewing.", sinceBaselineDescription: "Show only changes after your saved baseline.", baselineTitle: "Review baseline", baselineUsage: "Save the version you have reviewed. Choose Changes since baseline after the next update.", baselineScopeHint: "Baselines are saved separately for each comparison.", baselinePrHint: "This baseline uses the version pushed to the PR.", baselineSavedAt: "Baseline saved {{time}}", baselineNotSaved: "No baseline saved for this comparison yet.", updateReviewBaseline: "Update baseline to current version", updatingBaselineHint: "Saving again replaces the comparison baseline with the current version.", savingReviewBaseline: "Saving baseline…",
+  filePanelTitle: "DevSpace File", filePreview: "Preview", fileSource: "Source", fileOpenInTab: "Open in tab", fileOutsideWorkspace: "Only files inside active registered DevSpace workspaces can be opened.", fileNotFound: "No file found for {{path}}", fileResolveFailed: "Unable to open {{path}} from the project host.", turnFilesMore: "+{{count}} more", turnFilesLess: "Show fewer", turnFilesOpenLabel: "Open {{path}}",
 } as const;
 
 export const zh: Record<keyof typeof en, string> = {
@@ -200,6 +201,7 @@ export const zh: Record<keyof typeof en, string> = {
   prNotAssociated: "此 PR 已不再对应当前工作区。",
 
   filterScope: "当前比较范围", allFilesDescription: "显示当前比较范围内的所有变更文件。", unreviewedDescription: "尚未标记为已查看，或查看后又有新改动的文件。", sinceBaselineDescription: "与已保存的基准比较，只看之后的新改动。", baselineTitle: "审阅基准", baselineUsage: "看完当前版本后保存为基准；下一轮选择「仅看后续修改」查看新改动。", baselineScopeHint: "每个比较范围分别保存基准。", baselinePrHint: "此基准使用已推送到 PR 的代码版本。", baselineSavedAt: "基准保存于 {{time}}", baselineNotSaved: "当前比较范围还没有保存基准。", updateReviewBaseline: "用当前版本更新基准", updatingBaselineHint: "重新保存后，会用当前版本作为后续比较的基准。", savingReviewBaseline: "正在保存基准…",
+  filePanelTitle: "DevSpace 文件", filePreview: "预览", fileSource: "源码", fileOpenInTab: "在新标签打开", fileOutsideWorkspace: "仅支持打开已注册且活跃的 DevSpace 仓库中的文件。", fileNotFound: "找不到文件：{{path}}", fileResolveFailed: "无法从项目主机打开 {{path}}。", turnFilesMore: "展开其余 {{count}} 个", turnFilesLess: "收起", turnFilesOpenLabel: "打开 {{path}}",
 
 };
 
