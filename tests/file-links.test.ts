@@ -10,6 +10,13 @@ import {
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
 import { DevSpaceBindingStore } from "../client/binding-store.ts";
 import { findInterceptableLink } from "../client/link-match.ts";
+import {
+  codeViewExtraData,
+  dirPanelRootName,
+  dirPanelTitle,
+  nextDirNavOnParams,
+  resolveCodeScrollIndex,
+} from "../client/file-viewer-state.ts";
 import type { Workspace } from "../shared/diff.ts";
 
 test("parseFileTarget parses relative, Mac/Windows absolute, file:// URLs, and line suffixes", () => {
@@ -638,6 +645,7 @@ test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession
     hasDeskWorkspace: false,
     hasDevSpaceSession: true,
     roots: ["/Users/norman/Notes"],
+    catalogSynced: true,
   });
 
   // Setting identical data does not spuriously notify.
@@ -651,6 +659,7 @@ test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession
     hasDeskWorkspace: false,
     hasDevSpaceSession: true,
     roots: ["/Users/norman/Dolly"],
+    catalogSynced: false,
   });
   store.markBound("ag_1");
   assert.equal(notifications, 2);
@@ -658,6 +667,7 @@ test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession
     hasDeskWorkspace: false,
     hasDevSpaceSession: true,
     roots: ["/Users/norman/Notes"],
+    catalogSynced: true,
   });
 
   store.delete("ag_2");
@@ -671,4 +681,92 @@ test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession
   unsub();
   store.markBound("ag_3");
   assert.equal(notifications, 4);
+});
+
+test("parseFileTarget and extractMentionedFileTargets accept root-level file:line targets while still rejecting external schemes", () => {
+  assert.deepEqual(parseFileTarget("README.md:42"), {
+    raw: "README.md:42", path: "README.md", absolute: false, lineStart: 42,
+  });
+  assert.deepEqual(parseFileTarget("package.json:23-30"), {
+    raw: "package.json:23-30", path: "package.json", absolute: false, lineStart: 23, lineEnd: 30,
+  });
+  assert.deepEqual(parseFileTarget("index.server.ts:39:5"), {
+    raw: "index.server.ts:39:5", path: "index.server.ts", absolute: false, lineStart: 39,
+  });
+  assert.deepEqual(parseFileTarget("Makefile:10"), {
+    raw: "Makefile:10", path: "Makefile", absolute: false, lineStart: 10,
+  });
+  for (const rejected of ["README.md:20-10", "README.md:0", "tel:1234", "mailto:a@b.com", "foo://bar:10", "custom:foo/bar"]) {
+    assert.equal(parseFileTarget(rejected), null, `expected null for ${rejected}`);
+  }
+  const extracted = extractMentionedFileTargets("Check `README.md:42`, package.json:23-30, and Makefile:10.");
+  assert.deepEqual(extracted.map((t) => [t.path, t.lineStart, t.lineEnd]), [
+    ["README.md", 42, undefined],
+    ["package.json", 23, 30],
+    ["Makefile", 10, undefined],
+  ]);
+});
+
+test("publishTurnFiles does not misattribute newer turn messages when explicit turnId has no matching entries", async () => {
+  const appended: Array<Record<string, unknown>> = [];
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } }, turnId: "t2" },
+      { item: { type: "user_message", text: "second turn" }, turnId: "t2" },
+      { item: { type: "assistant_message", text: "Updated `docs/spec.md`" }, turnId: "t2" },
+    ],
+    appended,
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") return { entries: input.paths.map((path) => ({ path, kind: "file" })) };
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const count = await publishTurnFiles({ agentId: "ag_1", turnId: "t1", request, paseo });
+  assert.equal(count, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("DevSpaceBindingStore keeps catalogSynced false on optimistic markBound until confirmed by set", () => {
+  const store = new DevSpaceBindingStore();
+  store.markBound("ag_1");
+  assert.equal(store.get("ag_1")?.hasDevSpaceSession, true);
+  assert.equal(store.get("ag_1")?.catalogSynced, false);
+
+  store.set("ag_1", { hasDeskWorkspace: true, hasDevSpaceSession: true, roots: ["/Users/norman/Dolly"] });
+  assert.equal(store.get("ag_1")?.catalogSynced, true);
+  assert.equal(store.get("ag_1")?.hasDeskWorkspace, true);
+
+  // Subsequent markBound keeps catalogSynced true.
+  store.markBound("ag_1");
+  assert.equal(store.get("ag_1")?.catalogSynced, true);
+});
+
+test("file-viewer-state tracks FlatList extraData, one-shot highlight scrolling, and dirty-safe dir navigation", () => {
+  const extra1 = codeViewExtraData({ startLine: 10, endLine: 10, surface2: "#222", accent: "#0f0", fontSize: 13, fontFamily: "Mono" });
+  const extra2 = codeViewExtraData({ startLine: 25, endLine: 30, surface2: "#222", accent: "#0f0", fontSize: 13, fontFamily: "Mono" });
+  assert.notEqual(extra1, extra2);
+
+  const first = resolveCodeScrollIndex({ path: "src/a.ts", lineCount: 100, startLine: 20, revision: 1, lastScrolledKey: null });
+  assert.deepEqual(first, { index: 16, nextKey: "src/a.ts:20:1" });
+  // Background refetch changing lineCount with same revision must NOT re-scroll.
+  const onRefetch = resolveCodeScrollIndex({ path: "src/a.ts", lineCount: 105, startLine: 20, revision: 1, lastScrolledKey: first.nextKey });
+  assert.equal(onRefetch, null);
+  // Tab reuse bumping revision or changing startLine DOES scroll again.
+  const onReuse = resolveCodeScrollIndex({ path: "src/a.ts", lineCount: 105, startLine: 40, revision: 2, lastScrolledKey: first.nextKey });
+  assert.deepEqual(onReuse, { index: 36, nextKey: "src/a.ts:40:2" });
+
+  assert.equal(dirPanelRootName("Dolly", "ws_dolly"), "Dolly");
+  assert.equal(dirPanelRootName(undefined, "ws_dolly"), "ws_dolly");
+  assert.equal(dirPanelTitle({ isDir: true, path: "", dir: "", file: undefined, workspaceName: "Dolly", workspaceId: "ws_dolly" }), "Dolly");
+  assert.equal(dirPanelTitle({ isDir: true, path: "docs/specs", dir: "docs/specs", file: undefined, workspaceName: "Dolly", workspaceId: "ws_dolly" }), "specs");
+  assert.deepEqual(
+    nextDirNavOnParams({ dir: "docs", file: "docs/plan.md" }, "docs/specs", true),
+    { nav: { dir: "docs", file: "docs/plan.md" }, blocked: true },
+  );
+  assert.deepEqual(
+    nextDirNavOnParams({ dir: "docs", file: "docs/plan.md" }, "docs/specs", false),
+    { nav: { dir: "docs/specs", file: undefined }, blocked: false },
+  );
 });

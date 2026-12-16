@@ -87,6 +87,7 @@ export type TurnFilesTimeline = z.infer<typeof turnFilesTimelineSchema>;
 
 export const devspaceFileParamsSchema = z.object({
   workspaceId,
+  workspaceName: z.string().max(256).optional(),
   path: relativePath,
   kind: z.enum(["file", "dir"]).optional(),
   lineStart: z.number().int().positive().optional(),

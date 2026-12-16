@@ -103,6 +103,7 @@ export default function contribute(client: PluginClientContext) {
               params: {
                 agentId: link.agentId,
                 workspaceId: resolved.workspaceId,
+                ...(resolved.workspaceName ? { workspaceName: resolved.workspaceName } : {}),
                 path: resolved.path,
                 kind: resolved.kind,
                 ...(resolved.lineStart !== undefined ? { lineStart: resolved.lineStart } : {}),
@@ -174,8 +175,11 @@ export default function contribute(client: PluginClientContext) {
     finally {
       checking.delete(agentId);
       if (pendingForce.delete(agentId) && !lifetime.signal.aborted) {
+        const current = bindingStore.get(agentId);
         const latest = agents.get(agentId);
-        if (latest) void register(latest, true);
+        if (latest && (!current?.catalogSynced || !current.hasDevSpaceSession)) {
+          void register(latest, true);
+        }
       }
     }
   };
@@ -195,8 +199,9 @@ export default function contribute(client: PluginClientContext) {
       previous.status !== agent.status ||
       previous.lastActivityAt !== agent.lastActivityAt
     );
-    const unbound = !bindingStore.get(agent.id)?.hasDevSpaceSession;
-    void register(agent, unbound && activityChanged);
+    const current = bindingStore.get(agent.id);
+    const needsCatalog = !current?.catalogSynced || !current.hasDevSpaceSession;
+    void register(agent, needsCatalog && activityChanged);
   };
   const poll = setInterval(() => { for (const agent of agents.values()) void register(agent); }, 15000);
   void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {

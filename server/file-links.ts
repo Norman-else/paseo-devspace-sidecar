@@ -309,8 +309,8 @@ type TimelineEntryLike = {
 
 function selectTurnEntries(entries: readonly TimelineEntryLike[], turnId?: string | null): TimelineEntryLike[] {
   if (turnId) {
-    const byTurn = entries.filter((entry) => entry.turnId === turnId);
-    if (byTurn.length > 0) return byTurn;
+    const hasTurnIds = entries.some((entry) => typeof entry.turnId === "string" && entry.turnId.length > 0);
+    if (hasTurnIds) return entries.filter((entry) => entry.turnId === turnId);
   }
   let lastUser = -1;
   for (let i = entries.length - 1; i >= 0; i--) {

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { isRelativeFile, isWithin } from "./paths";
 import { FILE_EDIT_LIMIT, type FileEntry, type FileRead, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
@@ -10,16 +10,23 @@ const exec = promisify(execFile);
 const LIST_LIMIT = 2000, UPLOAD_LIMIT = FILE_EDIT_LIMIT * 2, UPLOAD_TTL = 2 * 60 * 1000;
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-/** Workspace-relative paths only: no absolute paths, no "..", nothing inside .git. */
+/** Workspace-relative paths only: no absolute paths, no "..", nothing inside .git (case-insensitive). */
 function checkedPath(path: string) {
   const clean = path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (clean && (!isRelativeFile(clean) || clean.split("/").some((part) => part === ".git" || part === "." || !part))) throw new Error("This path is outside the workspace.");
+  if (clean && (!isRelativeFile(clean) || clean.split("/").some((part) => part.toLowerCase() === ".git" || part === "." || !part))) throw new Error("This path is outside the workspace.");
   return clean;
 }
-/** Resolve symlinks and refuse anything that lands outside the workspace root. */
+function assertWithinWithoutGit(root: string, target: string) {
+  if (!isWithin(root, target)) throw new Error("This path is outside the workspace.");
+  const rel = relative(root, target);
+  if (rel && rel.split(/[\\/]/).some((part) => part.toLowerCase() === ".git")) {
+    throw new Error("This path is outside the workspace.");
+  }
+}
+/** Resolve symlinks and refuse anything that lands outside the workspace root or inside .git. */
 async function inside(root: string, path: string) {
   const target = await realpath(join(root, path));
-  if (!isWithin(root, target)) throw new Error("This path is outside the workspace.");
+  assertWithinWithoutGit(root, target);
   return target;
 }
 
@@ -55,7 +62,7 @@ export async function listDirectory(root: string, requested: string): Promise<{ 
   const path = checkedPath(requested);
   const directory = await inside(root, path);
   if (!(await stat(directory)).isDirectory()) throw new Error("This path is not a folder.");
-  const dirents = (await readdir(directory, { withFileTypes: true })).filter((entry) => entry.name !== ".git");
+  const dirents = (await readdir(directory, { withFileTypes: true })).filter((entry) => entry.name.toLowerCase() !== ".git");
   const truncated = dirents.length > LIST_LIMIT;
   const entries: FileEntry[] = dirents.slice(0, LIST_LIMIT).map((entry) => ({
     name: entry.name, path: path ? `${path}/${entry.name}` : entry.name,
@@ -110,7 +117,7 @@ export async function writeWorkspaceFile(root: string, workspaceId: string, inpu
   const content = Buffer.from(upload.chunks.join(""), "utf8");
   if (content.length > FILE_EDIT_LIMIT) throw new Error("This file is too large to edit here.");
   const target = join(root, path);
-  if (!isWithin(root, await realpath(dirname(target)))) throw new Error("This path is outside the workspace.");
+  assertWithinWithoutGit(root, await realpath(dirname(target)));
   const existing = await lstat(target).catch(() => null);
   if (existing?.isSymbolicLink()) throw new Error("Symbolic links cannot be edited here.");
   if (existing && !existing.isFile()) throw new Error("This path is not a file.");

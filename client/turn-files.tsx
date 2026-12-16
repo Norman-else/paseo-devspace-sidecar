@@ -113,6 +113,7 @@ export function createTurnFilesRenderer(
             params: {
               agentId,
               workspaceId: file.workspaceId,
+              ...(file.workspaceName ? { workspaceName: file.workspaceName } : {}),
               path: file.path,
               kind: "file",
               ...(file.lineStart !== undefined ? { lineStart: file.lineStart } : {}),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { useAgent, useWorkspaceLayout, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
@@ -7,12 +7,8 @@ import type { Workspace } from "../shared/diff";
 import type { devspaceFileParamsSchema } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import { FileViewer } from "./file-viewer";
+import { dirPanelRootName, dirPanelTitle, nextDirNavOnParams } from "./file-viewer-state";
 import { useMessages } from "./messages";
-
-function baseName(path: string): string {
-  const clean = path.replace(/\\/g, "/").replace(/\/+$/, "");
-  return clean.slice(clean.lastIndexOf("/") + 1);
-}
 
 export function DevSpaceFilePanel({
   params,
@@ -38,15 +34,39 @@ export function DevSpaceFilePanel({
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const isDir = params.kind === "dir";
 
-  const [dirNav, setDirNav] = useState<{ dir: string; file?: string }>({ dir: params.path, file: undefined });
-  useEffect(() => {
-    if (isDir) setDirNav({ dir: params.path, file: undefined });
-  }, [isDir, params.workspaceId, params.path, revision]);
+  const dirtyRef = useRef(false);
+  const handleDirtyChange = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+    setModified(dirty);
+  }, [setModified]);
 
-  const title = useMemo(() => {
-    if (isDir) return baseName(dirNav.file || dirNav.dir || params.path) || params.workspaceId;
-    return baseName(params.path) || params.workspaceId;
-  }, [isDir, dirNav.file, dirNav.dir, params.path, params.workspaceId]);
+  const [dirNav, setDirNav] = useState<{ dir: string; file?: string }>({ dir: params.path, file: undefined });
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    if (!isDir) return;
+    if (dirtyRef.current) {
+      toast.error(t("filesUnsaved"));
+      return;
+    }
+    setDirNav((current) => nextDirNavOnParams(current, params.path, dirtyRef.current).nav);
+  }, [isDir, params.workspaceId, params.path, revision, t, toast]);
+
+  const title = useMemo(
+    () =>
+      dirPanelTitle({
+        isDir,
+        path: params.path,
+        dir: dirNav.dir,
+        file: dirNav.file,
+        workspaceName: params.workspaceName,
+        workspaceId: params.workspaceId,
+      }),
+    [isDir, dirNav.file, dirNav.dir, params.path, params.workspaceName, params.workspaceId],
+  );
 
   useEffect(() => {
     setTitle(title);
@@ -64,13 +84,13 @@ export function DevSpaceFilePanel({
 
   const dirWorkspace = useMemo<Workspace>(() => ({
     id: params.workspaceId,
-    root: params.path || params.workspaceId,
+    root: dirPanelRootName(params.workspaceName, params.workspaceId),
     sourceRoot: null,
     mode: "direct",
     baseSha: null,
     branch: null,
     lastUsedAt: "",
-  }), [params.workspaceId, params.path]);
+  }), [params.workspaceId, params.workspaceName]);
 
   if (isDir) {
     return (
@@ -85,13 +105,19 @@ export function DevSpaceFilePanel({
         markdownScope={markdownScope}
         onNavigate={setDirNav}
         onSaved={() => {}}
-        onDirtyChange={setModified}
+        onDirtyChange={handleDirtyChange}
         onOpenInTab={(filePath) => {
           try {
             workspaceLayout.open(
               {
                 panelId: "devspace-file",
-                params: { agentId: params.agentId, workspaceId: params.workspaceId, path: filePath, kind: "file" },
+                params: {
+                  agentId: params.agentId,
+                  workspaceId: params.workspaceId,
+                  ...(params.workspaceName ? { workspaceName: params.workspaceName } : {}),
+                  path: filePath,
+                  kind: "file",
+                },
               },
               { placement: { type: "beside" } },
             );
@@ -114,7 +140,7 @@ export function DevSpaceFilePanel({
         agentBusy={agentBusy}
         highlight={highlight}
         markdownScope={markdownScope}
-        onDirtyChange={setModified}
+        onDirtyChange={handleDirtyChange}
       />
     </View>
   );

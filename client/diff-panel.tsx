@@ -288,8 +288,18 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
       markdownScope={instId ? { instId, agentId: params.agentId, paseoWorkspaceId: workspaceId } : undefined}
       onOpenInTab={(path) => {
         try {
+          const workspaceName = bound.root.split(/[\\/]/).filter(Boolean).at(-1);
           workspaceLayout.open(
-            { panelId: "devspace-file", params: { agentId: params.agentId, workspaceId: bound.id, path, kind: "file" } },
+            {
+              panelId: "devspace-file",
+              params: {
+                agentId: params.agentId,
+                workspaceId: bound.id,
+                ...(workspaceName ? { workspaceName } : {}),
+                path,
+                kind: "file",
+              },
+            },
             { placement: { type: "beside" } },
           );
         } catch {

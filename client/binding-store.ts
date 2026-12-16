@@ -4,6 +4,11 @@ export type AgentBinding = {
   hasDeskWorkspace: boolean;
   hasDevSpaceSession: boolean;
   roots: string[];
+  catalogSynced: boolean;
+};
+
+export type AgentBindingInput = Omit<AgentBinding, "catalogSynced"> & {
+  catalogSynced?: boolean;
 };
 
 function dedupeRoots(roots: readonly string[]): string[] {
@@ -34,17 +39,19 @@ export class DevSpaceBindingStore {
     return this.bindings.get(agentId);
   }
 
-  set(agentId: string, binding: AgentBinding): void {
+  set(agentId: string, binding: AgentBindingInput): void {
     const normalized: AgentBinding = {
       hasDeskWorkspace: binding.hasDeskWorkspace,
       hasDevSpaceSession: binding.hasDevSpaceSession,
       roots: dedupeRoots(binding.roots),
+      catalogSynced: binding.catalogSynced ?? true,
     };
     const prev = this.bindings.get(agentId);
     if (
       prev &&
       prev.hasDeskWorkspace === normalized.hasDeskWorkspace &&
       prev.hasDevSpaceSession === normalized.hasDevSpaceSession &&
+      prev.catalogSynced === normalized.catalogSynced &&
       sameRoots(prev.roots, normalized.roots)
     ) {
       return;
@@ -56,13 +63,15 @@ export class DevSpaceBindingStore {
   markBound(agentId: string, roots?: readonly string[]): void {
     const prev = this.bindings.get(agentId);
     const mergedRoots = dedupeRoots([...(prev?.roots ?? []), ...(roots ?? [])]);
-    if (prev && prev.hasDevSpaceSession && sameRoots(prev.roots, mergedRoots)) {
+    const catalogSynced = prev?.catalogSynced ?? false;
+    if (prev && prev.hasDevSpaceSession && prev.catalogSynced === catalogSynced && sameRoots(prev.roots, mergedRoots)) {
       return;
     }
     this.bindings.set(agentId, {
       hasDeskWorkspace: prev?.hasDeskWorkspace ?? false,
       hasDevSpaceSession: true,
       roots: mergedRoots,
+      catalogSynced,
     });
     this.notify();
   }

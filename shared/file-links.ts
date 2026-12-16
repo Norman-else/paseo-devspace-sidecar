@@ -7,6 +7,12 @@ export type ParsedFileTarget = {
 };
 
 const EXTERNAL_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+const KNOWN_EXTERNAL_SCHEMES = new Set([
+  "http", "https", "mailto", "tel", "sms", "paseo", "javascript", "data", "blob",
+  "about", "ftp", "ftps", "ssh", "ws", "wss", "urn", "vscode", "cursor", "itms",
+  "chrome", "edge",
+]);
+const COLON_LINE_SUFFIX = /^\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/;
 const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 const MARKDOWN_EXT = /\.(?:md|markdown|mdx)$/i;
 const REMOTE_LINUX_PREFIX = /^\/(?:home|root|etc|var|usr|opt|proc|sys|tmp|srv|bin|sbin|lib|lib64|dev|run|boot)(?:\/|$)/;
@@ -70,18 +76,22 @@ export function parseFileTarget(raw: string, options?: { decodeHref?: boolean })
   const schemeMatch = EXTERNAL_SCHEME.exec(working);
   if (schemeMatch && !WINDOWS_DRIVE.test(working)) {
     const scheme = schemeMatch[1].toLowerCase();
-    if (scheme !== "file") return null;
-    isFileUrl = true;
-    working = working.slice(schemeMatch[0].length);
-    if (working.startsWith("//localhost/")) {
-      working = working.slice("//localhost".length);
-    } else if (working.startsWith("///")) {
-      working = working.slice(2);
-    } else if (working.startsWith("//")) {
+    const rest = working.slice(schemeMatch[0].length);
+    if (scheme === "file") {
+      isFileUrl = true;
+      working = rest;
+      if (working.startsWith("//localhost/")) {
+        working = working.slice("//localhost".length);
+      } else if (working.startsWith("///")) {
+        working = working.slice(2);
+      } else if (working.startsWith("//")) {
+        return null;
+      }
+      if (/^\/[A-Za-z]:[\\/]/.test(working)) {
+        working = working.slice(1);
+      }
+    } else if (KNOWN_EXTERNAL_SCHEMES.has(scheme) || rest.startsWith("//") || !COLON_LINE_SUFFIX.test(rest)) {
       return null;
-    }
-    if (/^\/[A-Za-z]:[\\/]/.test(working)) {
-      working = working.slice(1);
     }
   } else if (working.startsWith("//")) {
     return null;

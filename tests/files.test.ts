@@ -170,3 +170,39 @@ test("LocalDiff allows file operations on non-Git and zero-commit registered Dev
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test("file operations reject case-varied .git paths and symlinks resolving into .git", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "sidecar-gitguard-")));
+  try {
+    await mkdir(join(root, ".git"));
+    await writeFile(join(root, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+    await symlink(join(root, ".git", "config"), join(root, "git-config-link"));
+    await symlink(join(root, ".git"), join(root, "git-dir-link"));
+
+    const statRes = await statWorkspaceFiles(root, [".GIT/config", ".Git/config", "git-config-link", "git-dir-link/config"]);
+    assert.deepEqual(statRes.entries, [
+      { path: ".GIT/config", kind: "missing" },
+      { path: ".Git/config", kind: "missing" },
+      { path: "git-config-link", kind: "missing" },
+      { path: "git-dir-link/config", kind: "missing" },
+    ]);
+
+    await assert.rejects(readWorkspaceFile(root, ".GIT/config"), /outside the workspace/);
+    await assert.rejects(readWorkspaceFile(root, "git-config-link"), /outside the workspace/);
+    await assert.rejects(readWorkspaceFile(root, "git-dir-link/config"), /outside the workspace/);
+    await assert.rejects(
+      writeWorkspaceFile(root, "ws_1", {
+        path: ".GIT/config", expectedHash: null, force: true, uploadId: "gitguard1", index: 0, total: 1, chunk: "pwned",
+      }),
+      /outside the workspace/,
+    );
+    await assert.rejects(
+      writeWorkspaceFile(root, "ws_1", {
+        path: "git-dir-link/injected", expectedHash: null, force: true, uploadId: "gitguard2", index: 0, total: 1, chunk: "pwned",
+      }),
+      /outside the workspace/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

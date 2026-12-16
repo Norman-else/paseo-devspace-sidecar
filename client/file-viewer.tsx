@@ -8,6 +8,7 @@ import { isMarkdownPath } from "../shared/file-links";
 import { codeTokens, syntaxPalette } from "../shared/syntax";
 import { codeReviewPalette } from "../shared/appearance";
 import { FileTypeIcon } from "./file-icon";
+import { codeViewExtraData, resolveCodeScrollIndex } from "./file-viewer-state";
 import { ToolButton, type Colors } from "./review-ui";
 import { Spinner } from "./spinner";
 import { useCodeAppearance } from "./use-code-appearance";
@@ -236,23 +237,44 @@ function CodeView({ path, content, colors, highlight }: { path: string; content:
     return content.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map((text, index) => ({ number: index + 1, tokens: codeTokens(text, path, state) }));
   }, [content, path]);
   const listRef = useRef<NativeFlatList<typeof lines[number]>>(null);
+  const lastScrolledKeyRef = useRef<string | null>(null);
   const gutter = Math.max(32, String(lines.length).length * typography.characterWidth + 16);
   const startLine = highlight?.start;
   const endLine = highlight?.start ? (highlight.end ?? highlight.start) : undefined;
+  const extraData = codeViewExtraData({
+    startLine,
+    endLine,
+    surface2: colors.surface2,
+    accent: colors.accent,
+    fontSize: typography.fontSize,
+    fontFamily: typography.fontFamily,
+  });
 
   useEffect(() => {
-    if (!startLine || !lines.length) return;
-    const index = Math.min(lines.length - 1, Math.max(0, startLine - 4));
+    if (!startLine) {
+      lastScrolledKeyRef.current = null;
+      return;
+    }
+    const next = resolveCodeScrollIndex({
+      path,
+      lineCount: lines.length,
+      startLine,
+      revision: highlight?.revision,
+      lastScrolledKey: lastScrolledKeyRef.current,
+    });
+    if (!next) return;
+    lastScrolledKeyRef.current = next.nextKey;
     const timer = setTimeout(() => {
-      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+      listRef.current?.scrollToIndex({ index: next.index, animated: false, viewPosition: 0 });
     }, 0);
     return () => clearTimeout(timer);
-  }, [startLine, highlight?.revision, lines.length]);
+  }, [path, startLine, highlight?.revision, lines.length]);
 
   return (
     <FlatList<typeof lines[number]>
       ref={listRef}
       data={lines}
+      extraData={extraData}
       keyExtractor={(line) => String(line.number)}
       style={{ flex: 1, backgroundColor: palette.background }}
       initialNumToRender={80}
