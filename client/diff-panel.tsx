@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Pressable, Text, View, type FlatList as NativeFlatList } from "react-native";
 import { Spinner } from "./spinner";
 import { useQuery } from "@tanstack/react-query";
-import { useAgent, useRpc, useTabState, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
+import { useAgent, useRpc, useTabState, useWorkspaceLayout, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { commentBatchPrompt } from "../shared/comment-batch";
 import { FlatList, Icon, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { z } from "zod";
@@ -40,8 +40,9 @@ import { fileDiscussions, nextDiscussion } from "../shared/comment-navigation";
 
 const stateSchema = z.object({ comparison: comparisonSchema, scope: z.string().default(""), collapsed: z.array(z.string()).default([]), reviewed: z.record(z.string(), z.string()).default({}), indexVisible: z.boolean().default(true), indexWidth: z.number().min(140).max(520).nullable().default(null), prNumber: z.number().int().optional(), filter: z.enum(["all", "unreviewed", "since"]).default("all"), points: z.record(z.string(), checkpointSchema).default({}), view: z.enum(["changes", "comments", "files"]).default("changes"), filesDir: z.string().default(""), filesPath: z.string().optional(), preferDirect: z.boolean().default(false), workspaceId: z.string().optional() });
 type Jump = { path: string; key?: string };
-export function DiffPanel({ theme, host, params, tab, cleanupInitiallyOpen = false }: PluginAgentPanelProps & { cleanupInitiallyOpen?: boolean }) {
+export function DiffPanel({ theme, host, params, tab, workspaceId, instId, cleanupInitiallyOpen = false }: PluginAgentPanelProps & { instId?: string; cleanupInitiallyOpen?: boolean }) {
   const { t, translateBackend, locale } = useMessages(), toast = useToast();
+  const workspaceLayout = useWorkspaceLayout(workspaceId);
   const typography = useCodeAppearance();
   const [state, save] = useTabState(tab, stateSchema, { comparison: "task" as const, scope: "", collapsed: [] as string[], reviewed: {} as Record<string, string>, indexVisible: true, indexWidth: null as number | null, filter: "all" as const, points: {}, view: "changes" as const, filesDir: "", preferDirect: false });
   const latestState = useRef(state); latestState.current = state;
@@ -284,6 +285,17 @@ export function DiffPanel({ theme, host, params, tab, cleanupInitiallyOpen = fal
     {header.showPrNotice ? <PullRequestStatus result={currentPrResult} loading={pullRequests.isPending} error={pullRequests.error} colors={colors} compact={!wide} /> : null}
     {bound ? <ReviewTabs view={view} tabs={pr ? ["files", "changes", "comments"] : ["files", "changes"]} count={discussions.data?.threads.length} compact={!wide} colors={colors} onChange={changeView} canNavigate={currentThreads.length > 0} onNavigate={(direction) => { const thread = nextDiscussion(currentThreads, currentThreadId, direction); if (thread) jumpThread(thread); }} /> : null}
     {bound && view === "files" ? <FileBrowser workspace={bound} hostId={host.id} colors={reviewColors} wide={wide} dir={state.filesDir} file={state.filesPath} agentBusy={agentBusy}
+      markdownScope={instId ? { instId, agentId: params.agentId, paseoWorkspaceId: workspaceId } : undefined}
+      onOpenInTab={(path) => {
+        try {
+          workspaceLayout.open(
+            { panelId: "devspace-file", params: { agentId: params.agentId, workspaceId: bound.id, path, kind: "file" } },
+            { placement: { type: "beside" } },
+          );
+        } catch {
+          toast.error(t("fileResolveFailed", { path }));
+        }
+      }}
       onNavigate={(next) => save({ ...latestState.current, filesDir: next.dir, filesPath: next.file })} onSaved={refresh} /> : null}
     {pr && bound && view === "comments" ? <View style={{ flex: 1, minHeight: 0 }}>
       {discussions.isPending ? <View style={{ margin: 20, alignItems: "center" }}><Spinner size={18} color={colors.foregroundMuted} /></View> : discussions.error ? <Pressable accessibilityRole="button" onPress={() => void discussions.refetch()} style={{ padding: 16 }}><Text style={{ color: colors.statusDanger, fontSize: 13 }}>{t("prUnavailable")} · {t("retry")}</Text></Pressable> : <Discussions onBatch={batchFeedback} busy={agentBusy} threads={discussions.data?.threads ?? []} resolved={showResolved} onResolved={setShowResolved} onJump={jumpThread} onFeedback={threadFeedback} colors={colors} inlineAvailable={!!inlineAvailable} truncated={!!discussions.data?.truncated} />}
@@ -327,4 +339,4 @@ export function DiffPanel({ theme, host, params, tab, cleanupInitiallyOpen = fal
   </View>;
 }
 
-export function CleanupPanel(props: PluginAgentPanelProps) { return <DiffPanel {...props} cleanupInitiallyOpen />; }
+export function CleanupPanel(props: PluginAgentPanelProps & { instId?: string }) { return <DiffPanel {...props} cleanupInitiallyOpen />; }

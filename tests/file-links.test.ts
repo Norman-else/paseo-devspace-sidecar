@@ -8,6 +8,8 @@ import {
   parseFileTarget,
 } from "../shared/file-links.ts";
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
+import { DevSpaceBindingStore } from "../client/binding-store.ts";
+import { findInterceptableLink } from "../client/link-match.ts";
 import type { Workspace } from "../shared/diff.ts";
 
 test("parseFileTarget parses relative, Mac/Windows absolute, file:// URLs, and line suffixes", () => {
@@ -460,4 +462,213 @@ test("publishTurnFiles extracts current turn files, verifies via files-stat, ded
   assert.deepEqual((appendedNullTurn[0].data as { files: unknown[] }).files, [
     { workspaceId: "ws_dolly", workspaceName: "Dolly", path: "src/f1.ts", lineStart: 4 },
   ]);
+});
+
+type MockEl = {
+  tag?: string;
+  attrs: Record<string, string>;
+  parent?: MockEl | null;
+  children: MockEl[];
+  parentElement: MockEl | null;
+  dataset: Record<string, string | undefined>;
+  getAttribute(name: string): string | null;
+  closest(selector: string): MockEl | null;
+  querySelector(selector: string): MockEl | null;
+};
+
+function matchesSelector(el: MockEl, selector: string): boolean {
+  if (selector === "a[href]") return el.tag === "a" && Object.prototype.hasOwnProperty.call(el.attrs, "href");
+  const attrEq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(selector);
+  if (attrEq) return el.attrs[attrEq[1]] === attrEq[2];
+  const attrOnly = /^\[([^=\]]+)\]$/.exec(selector);
+  if (attrOnly) return Object.prototype.hasOwnProperty.call(el.attrs, attrOnly[1]);
+  return false;
+}
+
+function makeMockEl(tag: string, attrs: Record<string, string> = {}, children: MockEl[] = []): MockEl {
+  const dataset: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key.startsWith("data-")) {
+      const camel = key.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      dataset[camel] = value;
+    }
+  }
+  const el: MockEl = {
+    tag,
+    attrs,
+    parent: null,
+    parentElement: null,
+    children,
+    dataset,
+    getAttribute(name: string) {
+      return Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null;
+    },
+    closest(selector: string): MockEl | null {
+      let cur: MockEl | null = el;
+      while (cur) {
+        if (matchesSelector(cur, selector)) return cur;
+        cur = cur.parent ?? null;
+      }
+      return null;
+    },
+    querySelector(selector: string): MockEl | null {
+      for (const child of el.children) {
+        if (matchesSelector(child, selector)) return child;
+        const nested = child.querySelector(selector);
+        if (nested) return nested;
+      }
+      return null;
+    },
+  };
+  for (const child of children) {
+    child.parent = el;
+    child.parentElement = el;
+  }
+  return el;
+}
+
+test("findInterceptableLink intercepts recognized and explicit file links inside scoped agent-chat-scroll", () => {
+  const recognizedAnchor = makeMockEl("a", {
+    href: "docs/spec.md",
+    "data-paseo-markdown-recognized-link": "true",
+  });
+  const textNode = { nodeType: 3, parentElement: recognizedAnchor };
+  const explicitAnchor = makeMockEl("a", {
+    href: "docs/my%20file.md",
+  });
+  const marker = makeMockEl("div", {
+    "data-devspace-chat-inst": "inst-a",
+    "data-devspace-chat-agent": "ag_1",
+    "data-devspace-chat-workspace": "pws_1",
+    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Dolly"]),
+  });
+  makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [
+    makeMockEl("div", {}, [recognizedAnchor, explicitAnchor]),
+    marker,
+  ]);
+
+  assert.deepEqual(findInterceptableLink(textNode, "inst-a"), {
+    agentId: "ag_1",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "docs/spec.md",
+    recognizedLink: true,
+  });
+  assert.deepEqual(findInterceptableLink(explicitAnchor, "inst-a"), {
+    agentId: "ag_1",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "docs/my%20file.md",
+    recognizedLink: false,
+  });
+});
+
+test("findInterceptableLink ignores sibling paseo/file panes, read-only subagent chats, and other hosts", () => {
+  const filePaneAnchor = makeMockEl("a", { href: "docs/spec.md" });
+  makeMockEl("div", { "data-testid": "paseo-file-preview" }, [filePaneAnchor]);
+  assert.equal(findInterceptableLink(filePaneAnchor, "inst-a"), null);
+
+  const subagentAnchor = makeMockEl("a", { href: "docs/spec.md" });
+  makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [subagentAnchor]);
+  assert.equal(findInterceptableLink(subagentAnchor, "inst-a"), null);
+
+  const otherHostAnchor = makeMockEl("a", { href: "docs/spec.md" });
+  const otherHostMarker = makeMockEl("div", {
+    "data-devspace-chat-inst": "inst-b",
+    "data-devspace-chat-agent": "ag_2",
+    "data-devspace-chat-workspace": "pws_2",
+    "data-devspace-chat-roots": "[]",
+  });
+  makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [otherHostAnchor, otherHostMarker]);
+  assert.equal(findInterceptableLink(otherHostAnchor, "inst-a"), null);
+});
+
+test("findInterceptableLink skips external URLs, fragments, and non-root Linux paths while allowing rooted Linux paths", () => {
+  const makeChatLink = (href: string, roots: string[]) => {
+    const anchor = makeMockEl("a", { href });
+    const marker = makeMockEl("div", {
+      "data-devspace-chat-inst": "inst-a",
+      "data-devspace-chat-agent": "ag_1",
+      "data-devspace-chat-workspace": "pws_1",
+      "data-devspace-chat-roots": JSON.stringify(roots),
+    });
+    makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [anchor, marker]);
+    return anchor;
+  };
+
+  for (const skipped of ["https://example.com/a.md", "paseo://h/1/agent/2", "#top", "/etc/hosts", "/home/ubuntu/x"]) {
+    assert.equal(findInterceptableLink(makeChatLink(skipped, ["/Users/norman/Dolly"]), "inst-a"), null, `expected null for ${skipped}`);
+  }
+
+  assert.deepEqual(findInterceptableLink(makeChatLink("/home/ubuntu/repo/x", ["/home/ubuntu/repo"]), "inst-a"), {
+    agentId: "ag_1",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "/home/ubuntu/repo/x",
+    recognizedLink: false,
+  });
+});
+
+test("findInterceptableLink intercepts relative links inside matching devspace-file-panel and rejects mismatched instId", () => {
+  const relAnchor = makeMockEl("a", { href: "./sibling.md" });
+  makeMockEl("div", {
+    "data-devspace-file-panel": "inst-a",
+    "data-devspace-file-agent": "ag_1",
+    "data-devspace-file-workspace": "pws_1",
+    "data-devspace-file-source-ws": "ws_dolly",
+    "data-devspace-file-path": "docs/specs/main.md",
+  }, [relAnchor]);
+
+  assert.deepEqual(findInterceptableLink(relAnchor, "inst-a"), {
+    agentId: "ag_1",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "./sibling.md",
+    recognizedLink: false,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+  });
+  assert.equal(findInterceptableLink(relAnchor, "inst-b"), null);
+});
+
+test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession without hasDeskWorkspace", () => {
+  const store = new DevSpaceBindingStore();
+  let notifications = 0;
+  const unsub = store.subscribe(() => { notifications += 1; });
+
+  store.set("ag_1", { hasDeskWorkspace: false, hasDevSpaceSession: true, roots: ["/Users/norman/Notes"] });
+  assert.equal(notifications, 1);
+  assert.deepEqual(store.get("ag_1"), {
+    hasDeskWorkspace: false,
+    hasDevSpaceSession: true,
+    roots: ["/Users/norman/Notes"],
+  });
+
+  // Setting identical data does not spuriously notify.
+  store.set("ag_1", { hasDeskWorkspace: false, hasDevSpaceSession: true, roots: ["/Users/norman/Notes"] });
+  assert.equal(notifications, 1);
+
+  // markBound creates or merges roots while keeping hasDevSpaceSession true.
+  store.markBound("ag_2", ["/Users/norman/Dolly"]);
+  assert.equal(notifications, 2);
+  assert.deepEqual(store.get("ag_2"), {
+    hasDeskWorkspace: false,
+    hasDevSpaceSession: true,
+    roots: ["/Users/norman/Dolly"],
+  });
+  store.markBound("ag_1");
+  assert.equal(notifications, 2);
+  assert.deepEqual(store.get("ag_1"), {
+    hasDeskWorkspace: false,
+    hasDevSpaceSession: true,
+    roots: ["/Users/norman/Notes"],
+  });
+
+  store.delete("ag_2");
+  assert.equal(notifications, 3);
+  assert.equal(store.get("ag_2"), undefined);
+
+  store.clear();
+  assert.equal(notifications, 4);
+  assert.equal(store.get("ag_1"), undefined);
+
+  unsub();
+  store.markBound("ag_3");
+  assert.equal(notifications, 4);
 });

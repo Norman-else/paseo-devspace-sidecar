@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useAgent, useWorkspaceLayout, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
+import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import type { Workspace } from "../shared/diff";
 import type { devspaceFileParamsSchema } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import { FileViewer } from "./file-viewer";
+import { useMessages } from "./messages";
 
 function baseName(path: string): string {
   const clean = path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -21,8 +23,15 @@ export function DevSpaceFilePanel({
   layout,
   workspaceId,
   instId,
-}: PluginAgentPanelProps<z.output<typeof devspaceFileParamsSchema>> & { instId: string }) {
+  registerToast,
+}: PluginAgentPanelProps<z.output<typeof devspaceFileParamsSchema>> & {
+  instId: string;
+  registerToast?: (toast: ToastApi) => () => void;
+}) {
   const { setTitle, setModified } = tab;
+  const { t } = useMessages();
+  const toast = useToast();
+  useEffect(() => registerToast?.(toast), [registerToast, toast]);
   const wide = !layout.compact;
   const agentStatus = useAgent(params.agentId, (agent) => agent.status);
   const agentBusy = agentStatus === "running" || agentStatus === "initializing";
@@ -78,13 +87,17 @@ export function DevSpaceFilePanel({
         onSaved={() => {}}
         onDirtyChange={setModified}
         onOpenInTab={(filePath) => {
-          workspaceLayout.open(
-            {
-              panelId: "devspace-file",
-              params: { agentId: params.agentId, workspaceId: params.workspaceId, path: filePath, kind: "file" },
-            },
-            { placement: { type: "beside" } },
-          );
+          try {
+            workspaceLayout.open(
+              {
+                panelId: "devspace-file",
+                params: { agentId: params.agentId, workspaceId: params.workspaceId, path: filePath, kind: "file" },
+              },
+              { placement: { type: "beside" } },
+            );
+          } catch {
+            toast.error(t("fileResolveFailed", { path: filePath }));
+          }
         }}
       />
     );
