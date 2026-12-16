@@ -4,7 +4,8 @@ import { cleanupPreviewRpc, cleanupExecuteRpc, cleanupStatusRpc, cleanupReceiptR
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { gitStatusSchema } from "./shared/git-actions";
-import { fileListSchema, fileReadRpc, fileReadSchema, fileWriteResultSchema, fileWriteRpc, filesListRpc } from "./shared/files";
+import { fileListSchema, fileReadRpc, fileReadSchema, fileResolveResultSchema, fileResolveRpc, fileWriteResultSchema, fileWriteRpc, filesListRpc } from "./shared/files";
+import { publishTurnFiles, resolveFileTarget } from "./server/file-links";
 import { catalogRpc, gitStatusRpc, devspaceWorkspaceIds, fileRpc, fileResultSchema, pullRequestRpc, reviewRpc, reviewSchema, snapshotRpc, snapshotSchema, rankedWorkspaces, sessionWorkspaces, workspaceSchema, workspaceInspectionSchema, type BridgeRequest } from "./shared/diff";
 import { pullRequestResultSchema } from "./shared/pull-request";
 import { loadConfig, configDirectory } from "./server/config";
@@ -18,11 +19,12 @@ export default function contribute(server: PluginServerContext) {
   const ready = loadConfig().then(async (config) => {
     if (config.mode === "remote") {
       const sources = new RemoteSources([config, ...config.additionalSources], join(configDirectory, "cleanup-routes.json"));
-      return { request: (input: BridgeRequest) => sources.request(input), close: () => {} };
+      return { mode: config.mode, request: (input: BridgeRequest) => sources.request(input), close: () => {} };
     }
     const local = new LocalDiff(config.databasePath, join(configDirectory, "reviews"), { cleanup: input => cleanupRequest(config, input) });
     const bridge = await startBridge(config, local);
     return {
+      mode: config.mode,
       request: (input: BridgeRequest) => local.dispatch(input),
       close: () => new Promise<void>((resolve) => { bridge.closeAllConnections(); bridge.close(() => resolve()); }),
     };
@@ -34,7 +36,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(cleanupExecuteRpc, (input, { paseo }) => cleanup.execute(input, paseo));
   server.handle(cleanupStatusRpc, (input, { paseo }) => cleanup.status(input.requestId, paseo, input.retryArchive));
   server.addHook("agent.open.before", async ({ request }) => { cleanup.assertCanOpen(request.agentId, request.purpose); return request; });
-  server.addHook("agent.turn.after", async ({ agent }, { paseo }) => { try { await cleanup.observe(paseo, agent.id, agent.parentAgentId); } catch (error) { console.error("Cleanup association could not be updated:", error instanceof Error ? error.message : "unknown"); } });
+  server.addHook("agent.turn.after", async ({ agent, turnId }, { paseo }) => {
+    try { await cleanup.observe(paseo, agent.id, agent.parentAgentId); } catch (error) { console.error("Cleanup association could not be updated:", error instanceof Error ? error.message : "unknown"); }
+    try { await publishTurnFiles({ agentId: agent.id, turnId, request: (await ready).request, paseo }); } catch (error) { console.error("DevSpace turn files could not be published:", error instanceof Error ? error.message : "unknown"); }
+  });
   server.handle(catalogRpc, async ({ agentId, pinnedWorkspaceId }, { paseo }) => {
     const receipt = cleanup.receipt(agentId);
     if (receipt && ["cleaning", "archive_pending", "done", "unknown"].includes(receipt.phase)) return { workspace: null, cleanup: receipt };
@@ -62,6 +67,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(filesListRpc, async (input) => fileListSchema.parse(await (await ready).request({ op: "files-list", ...input })));
   server.handle(fileReadRpc, async (input) => fileReadSchema.parse(await (await ready).request({ op: "files-read", ...input })));
   server.handle(fileWriteRpc, async (input) => fileWriteResultSchema.parse(await (await ready).request({ op: "files-write", ...input })));
+  server.handle(fileResolveRpc, async (input, { paseo }) => {
+    const bridge = await ready;
+    return fileResolveResultSchema.parse(await resolveFileTarget({ ...input, mode: bridge.mode, request: bridge.request, paseo }));
+  });
   server.handle(gitStatusRpc, async (input) => gitStatusSchema.parse(await (await ready).request({ op: "git-status", ...input })));
   server.handle(pullRequestRpc, async (input) => pullRequestResultSchema.parse(await (await ready).request({ op: "pull-requests", ...input })));
   server.handle(mergeOptionsRpc, async (input) => mergeOptionsRpc.output.parse(await (await ready).request({ op: "merge-options", ...input })));

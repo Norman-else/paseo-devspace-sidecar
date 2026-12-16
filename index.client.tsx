@@ -1,63 +1,245 @@
+import type { PluginAgentPanelProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type { ToastApi } from "@getpaseo/plugin/client/ui";
+import type { z } from "zod";
 import { CleanupStatusPanel } from "./client/cleanup-status-panel";
-import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { CleanupPanel, DiffPanel } from "./client/diff-panel";
+import { DevSpaceBindingStore } from "./client/binding-store";
+import { createChatLinkAnchor } from "./client/chat-link-anchor";
+import { DevSpaceFilePanel } from "./client/file-panel";
+import { createTurnFilesRenderer } from "./client/turn-files";
+import { watchChatFileLinks, type InterceptedFileLink } from "./client/web";
 import { catalogRpc } from "./shared/diff";
+import { devspaceFileParamsSchema, fileResolveRpc, turnFilesTimelineSchema } from "./shared/files";
 import { messages } from "./client/messages";
 
 export default function contribute(client: PluginClientContext) {
-  client.addAgentPanel({ id: "devspace-diff", title: messages.message("panelTitle"), icon: "FileDiff", locations: ["explorer", "workspace"], Component: DiffPanel });
-  client.addAgentPanel({ id: "devspace-cleanup", title: messages.message("cleanupTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: CleanupPanel });
-  client.addCommandCenterItem({ id: "cleanup-worktree", title: messages.message("cleanupTitle"), icon: "FolderMinus", keywords: ["DevSpace", "worktree", "cleanup", "archive"], context: "agent", onSelect: ({ openPanel }) => openPanel("devspace-cleanup", { location: "explorer" }) });
-  client.addSlashCommand({ name: "devspace-cleanup", description: messages.message("cleanupTitle"), argumentHint: "", context: "agent", onSubmit: ({ openPanel }) => openPanel("devspace-cleanup", { location: "explorer" }) });
-  client.addWorkspacePanel({ id: "devspace-cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: CleanupStatusPanel });
-  client.addCommandCenterItem({ id: "cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", keywords: ["DevSpace", "worktree", "cleanup", "archive", "retry"], context: "workspace", onSelect: ({ openPanel }) => openPanel("devspace-cleanup-status", { location: "explorer" }) });
+  const instId = `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const bindingStore = new DevSpaceBindingStore();
+  const cleanups: Array<() => void> = [];
+  const toasts = new Map<symbol, ToastApi>();
+  const registerToast = (toast: ToastApi) => {
+    const token = Symbol();
+    toasts.set(token, toast);
+    return () => { toasts.delete(token); };
+  };
+  const showErrorToast = (message: string) => {
+    [...toasts.values()].at(-1)?.error(message);
+  };
+
+  const ScopedDiffPanel = (props: PluginAgentPanelProps) => <DiffPanel {...props} instId={instId} />;
+  const ScopedCleanupPanel = (props: PluginAgentPanelProps) => <CleanupPanel {...props} instId={instId} />;
+  const ScopedFilePanel = (props: PluginAgentPanelProps<z.output<typeof devspaceFileParamsSchema>>) => (
+    <DevSpaceFilePanel {...props} instId={instId} registerToast={registerToast} />
+  );
+  const TurnFiles = createTurnFilesRenderer(bindingStore, registerToast);
+  const ChatLinkAnchor = createChatLinkAnchor(instId, bindingStore, registerToast);
+
+  cleanups.push(client.addAgentPanel({ id: "devspace-diff", title: messages.message("panelTitle"), icon: "FileDiff", locations: ["explorer", "workspace"], Component: ScopedDiffPanel }));
+  cleanups.push(client.addAgentPanel({ id: "devspace-cleanup", title: messages.message("cleanupTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: ScopedCleanupPanel }));
+  cleanups.push(client.addAgentPanel({
+    id: "devspace-file",
+    title: messages.message("filePanelTitle"),
+    icon: "FileText",
+    locations: ["workspace", "explorer"],
+    params: devspaceFileParamsSchema,
+    identity: (p) => `${p.agentId}:${p.kind ?? "file"}:${p.workspaceId}:${p.path}`,
+    Component: ScopedFilePanel,
+  }));
+  cleanups.push(client.addCommandCenterItem({ id: "cleanup-worktree", title: messages.message("cleanupTitle"), icon: "FolderMinus", keywords: ["DevSpace", "worktree", "cleanup", "archive"], context: "agent", onSelect: ({ openPanel }) => openPanel("devspace-cleanup", { location: "explorer" }) }));
+  cleanups.push(client.addSlashCommand({ name: "devspace-cleanup", description: messages.message("cleanupTitle"), argumentHint: "", context: "agent", onSubmit: ({ openPanel }) => openPanel("devspace-cleanup", { location: "explorer" }) }));
+  cleanups.push(client.addWorkspacePanel({ id: "devspace-cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: CleanupStatusPanel }));
+  cleanups.push(client.addCommandCenterItem({ id: "cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", keywords: ["DevSpace", "worktree", "cleanup", "archive", "retry"], context: "workspace", onSelect: ({ openPanel }) => openPanel("devspace-cleanup-status", { location: "explorer" }) }));
   // Existing file tabs restore into the same review surface after upgrading.
-  client.addAgentPanel({ id: "devspace-file-diff", title: messages.message("panelTitle"), icon: "FileDiff", locations: ["explorer", "workspace"], Component: DiffPanel });
-  client.addCommandCenterItem({ id: "open-diff", title: messages.message("openReview"), icon: "FileDiff", keywords: ["DevSpace", "desk", "工作台", "diff", "PR", "review"], context: "agent",
+  cleanups.push(client.addAgentPanel({ id: "devspace-file-diff", title: messages.message("panelTitle"), icon: "FileDiff", locations: ["explorer", "workspace"], Component: ScopedDiffPanel }));
+  cleanups.push(client.addCommandCenterItem({ id: "open-diff", title: messages.message("openReview"), icon: "FileDiff", keywords: ["DevSpace", "desk", "工作台", "diff", "PR", "review"], context: "agent",
     onSelect: ({ openPanel }) => openPanel("devspace-diff", { location: "explorer" }),
-  });
-  client.addSlashCommand({ name: "devspace-diff", description: messages.message("commandDescription"), argumentHint: "", context: "agent",
+  }));
+  cleanups.push(client.addSlashCommand({ name: "devspace-diff", description: messages.message("commandDescription"), argumentHint: "", context: "agent",
     onSubmit: ({ openPanel }) => openPanel("devspace-diff", { location: "explorer" }),
-  });
+  }));
+  if (typeof client.addTimelineRenderer === "function") {
+    cleanups.push(client.addTimelineRenderer({
+      kind: "devspace-files",
+      version: 1,
+      schema: turnFilesTimelineSchema,
+      Component: TurnFiles,
+    }));
+  }
+  if (typeof client.addChatFooterItem === "function") {
+    cleanups.push(client.addChatFooterItem({
+      id: "devspace-chat-anchor",
+      Component: ChatLinkAnchor,
+    }));
+  }
+
   const pills = new Map<string, PluginButtonRegistration>();
   const lifetime = new AbortController();
-  type Agent = { id: string; workspaceId?: string | null };
+  type Agent = { id: string; workspaceId?: string | null; status?: string; lastActivityAt?: string | null };
   const agents = new Map<string, Agent>();
   const checking = new Set<string>();
+  const pendingForce = new Set<string>();
   const checkedAt = new Map<string, number>();
-  const register = async (agent: Agent) => {
-    if (lifetime.signal.aborted || !agent.workspaceId || checking.has(agent.id) || Date.now() - (checkedAt.get(agent.id) ?? 0) < 15000) return;
+
+  const inFlightOpens = new Set<string>();
+  const openChatFileTarget = (link: InterceptedFileLink) => {
+    if (lifetime.signal.aborted) return;
+    const dedupeKey = `${link.agentId}\0${link.rawHref}\0${link.baseWorkspaceId ?? ""}\0${link.basePath ?? ""}`;
+    if (inFlightOpens.has(dedupeKey)) return;
+    inFlightOpens.add(dedupeKey);
+    void (async () => {
+      try {
+        const resolved = await client.rpc(fileResolveRpc, {
+          agentId: link.agentId,
+          rawTarget: link.rawHref,
+          decodeHref: !link.recognizedLink,
+          ...(link.baseWorkspaceId ? { baseWorkspaceId: link.baseWorkspaceId } : {}),
+          ...(link.basePath !== undefined ? { basePath: link.basePath } : {}),
+        });
+        if (lifetime.signal.aborted) return;
+        if (resolved.status === "found") {
+          client.workspaceLayout(link.paseoWorkspaceId).open(
+            {
+              panelId: "devspace-file",
+              params: {
+                agentId: link.agentId,
+                workspaceId: resolved.workspaceId,
+                ...(resolved.workspaceName ? { workspaceName: resolved.workspaceName } : {}),
+                path: resolved.path,
+                kind: resolved.kind,
+                ...(resolved.lineStart !== undefined ? { lineStart: resolved.lineStart } : {}),
+                ...(resolved.lineEnd !== undefined ? { lineEnd: resolved.lineEnd } : {}),
+              },
+            },
+            { placement: { type: "beside" } },
+          );
+          return;
+        }
+        if (resolved.status === "vps_file") {
+          client.workspaceLayout(link.paseoWorkspaceId).open(
+            {
+              panelId: "paseo/file",
+              params: {
+                path: resolved.path,
+                ...(resolved.lineStart !== undefined ? { lineStart: resolved.lineStart } : {}),
+                ...(resolved.lineEnd !== undefined ? { lineEnd: resolved.lineEnd } : {}),
+              },
+            },
+            { placement: { type: "beside" } },
+          );
+          return;
+        }
+        if (resolved.status === "outside_workspace") {
+          showErrorToast(client.i18n.t(messages, "fileOutsideWorkspace"));
+          return;
+        }
+        showErrorToast(client.i18n.t(messages, "fileNotFound", { path: link.rawHref }));
+      } catch {
+        if (!lifetime.signal.aborted) {
+          showErrorToast(client.i18n.t(messages, "fileResolveFailed", { path: link.rawHref }));
+        }
+      } finally {
+        inFlightOpens.delete(dedupeKey);
+      }
+    })();
+  };
+  cleanups.push(watchChatFileLinks(instId, openChatFileTarget));
+
+  const register = async (agent: Agent, force = false) => {
+    if (lifetime.signal.aborted || !agent.workspaceId) return;
+    if (checking.has(agent.id)) {
+      if (force) pendingForce.add(agent.id);
+      return;
+    }
+    if (!force && Date.now() - (checkedAt.get(agent.id) ?? 0) < 15000) return;
     const { id: agentId, workspaceId } = agent;
     checking.add(agentId);
     checkedAt.set(agentId, Date.now());
     try {
       const context = await client.rpc(catalogRpc, { agentId });
       if (lifetime.signal.aborted || agents.get(agentId)?.workspaceId !== workspaceId) return;
-      if (!context.workspace) { pills.get(agentId)?.remove(); pills.delete(agentId); return; }
+      if (context.inferenceError) return;
+      const roots = [
+        ...(context.workspace ? [context.workspace.root] : []),
+        ...context.candidates.map((candidate) => candidate.root),
+      ];
+      const hasDeskWorkspace = !!context.workspace;
+      const hasDevSpaceSession = hasDeskWorkspace || context.candidates.length > 0;
+      bindingStore.set(agentId, { hasDeskWorkspace, hasDevSpaceSession, roots });
+      if (!hasDeskWorkspace) { pills.get(agentId)?.remove(); pills.delete(agentId); return; }
       if (!pills.has(agentId)) pills.set(agentId, client.addComposerPill({ id: "devspace-diff", agentId, workspaceId,
         button: { title: messages.message("openReview"), label: messages.message("codeReview"), icon: "FileDiff", behavior: { kind: "action",
           onPress: () => client.openPanel("devspace-diff", { workspaceId, agentId, location: "explorer" }),
         } },
       }));
     } catch { /* A missing association or disconnected source must not add an unusable button. */ }
-    finally { checking.delete(agentId); }
+    finally {
+      checking.delete(agentId);
+      if (pendingForce.delete(agentId) && !lifetime.signal.aborted) {
+        const current = bindingStore.get(agentId);
+        const latest = agents.get(agentId);
+        if (latest && (!current?.catalogSynced || !current.hasDevSpaceSession)) {
+          void register(latest, true);
+        }
+      }
+    }
   };
   const clear = () => { for (const pill of pills.values()) pill.remove(); pills.clear(); };
   const observe = (agent: Agent) => {
+    const previous = agents.get(agent.id);
     agents.set(agent.id, agent);
-    if (!agent.workspaceId) { pills.get(agent.id)?.remove(); pills.delete(agent.id); checkedAt.delete(agent.id); return; }
-    void register(agent);
+    if (!agent.workspaceId) {
+      pills.get(agent.id)?.remove();
+      pills.delete(agent.id);
+      bindingStore.delete(agent.id);
+      checkedAt.delete(agent.id);
+      pendingForce.delete(agent.id);
+      return;
+    }
+    const activityChanged = !!previous && (
+      previous.status !== agent.status ||
+      previous.lastActivityAt !== agent.lastActivityAt
+    );
+    const current = bindingStore.get(agent.id);
+    const needsCatalog = !current?.catalogSynced || !current.hasDevSpaceSession;
+    void register(agent, needsCatalog && activityChanged);
   };
   const poll = setInterval(() => { for (const agent of agents.values()) void register(agent); }, 15000);
   void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {
     subscription.subscribe({
-      snapshot: ({ entries }) => { clear(); agents.clear(); checkedAt.clear(); for (const { agent } of entries) observe(agent); },
+      snapshot: ({ entries }) => {
+        clear();
+        agents.clear();
+        checkedAt.clear();
+        pendingForce.clear();
+        bindingStore.clear();
+        for (const { agent } of entries) observe(agent);
+      },
       update: (message) => {
         if (message.type !== "agent_update") return;
         if (message.payload.kind === "upsert") observe(message.payload.agent);
-        else { agents.delete(message.payload.agentId); checkedAt.delete(message.payload.agentId); pills.get(message.payload.agentId)?.remove(); pills.delete(message.payload.agentId); }
+        else {
+          agents.delete(message.payload.agentId);
+          checkedAt.delete(message.payload.agentId);
+          pendingForce.delete(message.payload.agentId);
+          bindingStore.delete(message.payload.agentId);
+          pills.get(message.payload.agentId)?.remove();
+          pills.delete(message.payload.agentId);
+        }
       },
     });
   }).catch((error) => { if (!lifetime.signal.aborted) console.error("DevSpace Diff agent observation failed", error); });
-  return () => { lifetime.abort(); clearInterval(poll); clear(); agents.clear(); };
+  return () => {
+    lifetime.abort();
+    clearInterval(poll);
+    clear();
+    agents.clear();
+    pendingForce.clear();
+    inFlightOpens.clear();
+    bindingStore.clear();
+    toasts.clear();
+    for (const cleanup of cleanups) {
+      try { cleanup(); } catch { /* ignore teardown errors */ }
+    }
+    cleanups.length = 0;
+  };
 }

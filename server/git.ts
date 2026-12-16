@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readFile, readlink, realpath } from "node:fs/promises";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -13,7 +13,7 @@ import type { MergeRequest } from "../shared/pr-merge";
 import { PullRequests } from "./pull-requests";
 import { GitHubReview } from "./github-review";
 import { Checkpoints } from "./checkpoints";
-import { listDirectory, readWorkspaceFile, writeWorkspaceFile } from "./files";
+import { listDirectory, readWorkspaceFile, statWorkspaceFiles, writeWorkspaceFile } from "./files";
 import type { ReviewOptions } from "../shared/review-details";
 type Comparison = Snapshot["comparison"];
 
@@ -114,6 +114,24 @@ export class LocalDiff {
     const value = await this.inspectWorkspace(id);
     if (value.status === "empty") throw new Error(workspaceEmptyMessages[value.reason]);
     return { workspace: value.workspace, root: value.root };
+  }
+  private async workspaceRoot(id: string): Promise<{ workspace: Workspace; root: string }> {
+    const row = this.rows().find((candidate) => candidate.id === id);
+    if (!row) throw new Error(workspaceEmptyMessages.missing);
+    let root: string;
+    try { root = await realpath(row.root); }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(String((error as { code?: string }).code))) throw new Error(workspaceEmptyMessages.missing);
+      throw new Error("Unable to access the DevSpace workspace folder.");
+    }
+    let info;
+    try { info = await stat(root); }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(String((error as { code?: string }).code))) throw new Error(workspaceEmptyMessages.missing);
+      throw new Error("Unable to access the DevSpace workspace folder.");
+    }
+    if (!info.isDirectory()) throw new Error(workspaceEmptyMessages.missing);
+    return { workspace: await this.describe(row), root };
   }
   private async ref(root: string, workspace: Workspace, comparison: Comparison, options: ReviewOptions = {}) {
     const ref = comparison === "local" ? (await this.knownPr(workspace.id, options.prNumber)).pr.headSha : comparison === "task" ? workspace.baseSha : "HEAD";
@@ -395,9 +413,10 @@ export class LocalDiff {
     if (input.op === "review") return this.review(input.workspaceId, input.comparison, input);
     if (input.op === "pull-requests") return this.pullRequests(input.workspaceId);
     if (input.op === "git-status") return this.gitStatus(input.workspaceId);
-    if (input.op === "files-list") return this.workspace(input.workspaceId).then(({ root }) => listDirectory(root, input.path));
-    if (input.op === "files-read") return this.workspace(input.workspaceId).then(({ root }) => readWorkspaceFile(root, input.path));
-    if (input.op === "files-write") return this.workspace(input.workspaceId).then(({ root }) => writeWorkspaceFile(root, input.workspaceId, input));
+    if (input.op === "files-stat") return this.workspaceRoot(input.workspaceId).then(({ root }) => statWorkspaceFiles(root, input.paths));
+    if (input.op === "files-list") return this.workspaceRoot(input.workspaceId).then(({ root }) => listDirectory(root, input.path));
+    if (input.op === "files-read") return this.workspaceRoot(input.workspaceId).then(({ root }) => readWorkspaceFile(root, input.path));
+    if (input.op === "files-write") return this.workspaceRoot(input.workspaceId).then(({ root }) => writeWorkspaceFile(root, input.workspaceId, input));
     if (input.op === "merge-options") return this.mergeOptions(input.workspaceId, input.prNumber);
     if (input.op === "merge-pr") return this.mergePr(input);
     if (input.op === "merge-status") return this.mergeStatus(input.workspaceId, input.prNumber, input.requestId);

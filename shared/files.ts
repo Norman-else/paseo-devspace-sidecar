@@ -38,6 +38,63 @@ export const filesListRpc = defineRpc({ name: "files.list", input: z.object({ wo
 export const fileReadRpc = defineRpc({ name: "files.read", input: z.object({ workspaceId, path: relativePath }), output: fileReadSchema });
 export const fileWriteRpc = defineRpc({ name: "files.write", input: fileWriteRequestSchema.extend({ workspaceId }), output: fileWriteResultSchema });
 
+export const fileStatEntrySchema = z.object({ path: z.string(), kind: z.enum(["file", "dir", "missing"]) });
+export type FileStatEntry = z.infer<typeof fileStatEntrySchema>;
+export const fileStatResultSchema = z.object({ entries: z.array(fileStatEntrySchema) });
+export type FileStatResult = z.infer<typeof fileStatResultSchema>;
+
+export const fileResolveInputSchema = z.object({
+  agentId: z.string().min(1).max(200),
+  rawTarget: z.string().min(1).max(4096),
+  decodeHref: z.boolean().optional(),
+  baseWorkspaceId: workspaceId.optional(),
+  basePath: relativePath.optional(),
+  pinnedWorkspaceId: workspaceId.optional(),
+});
+export const fileResolveResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("found"),
+    workspaceId,
+    workspaceRoot: z.string(),
+    workspaceName: z.string(),
+    path: z.string(),
+    kind: z.enum(["file", "dir"]),
+    lineStart: z.number().int().positive().optional(),
+    lineEnd: z.number().int().positive().optional(),
+  }),
+  z.object({
+    status: z.literal("vps_file"),
+    path: z.string(),
+    lineStart: z.number().int().positive().optional(),
+    lineEnd: z.number().int().positive().optional(),
+  }),
+  z.object({ status: z.literal("outside_workspace") }),
+  z.object({ status: z.literal("not_found") }),
+]);
+export type FileResolveResult = z.infer<typeof fileResolveResultSchema>;
+export const fileResolveRpc = defineRpc({ name: "files.resolve", input: fileResolveInputSchema, output: fileResolveResultSchema });
+
+export const turnFileItemSchema = z.object({
+  workspaceId,
+  workspaceName: z.string(),
+  path: z.string().min(1).max(4096),
+  lineStart: z.number().int().positive().optional(),
+  lineEnd: z.number().int().positive().optional(),
+});
+export type TurnFileItem = z.infer<typeof turnFileItemSchema>;
+export const turnFilesTimelineSchema = z.object({ files: z.array(turnFileItemSchema).min(1).max(12) });
+export type TurnFilesTimeline = z.infer<typeof turnFilesTimelineSchema>;
+
+export const devspaceFileParamsSchema = z.object({
+  workspaceId,
+  workspaceName: z.string().max(256).optional(),
+  path: relativePath,
+  kind: z.enum(["file", "dir"]).optional(),
+  lineStart: z.number().int().positive().optional(),
+  lineEnd: z.number().int().positive().optional(),
+});
+export type DevSpaceFileParams = z.infer<typeof devspaceFileParamsSchema>;
+
 /** Split text into pieces whose JSON-encoded UTF-8 size stays under the request limit. */
 export function chunkForUpload(text: string, maxBytes = FILE_CHUNK_BYTES): string[] {
   const encoder = new TextEncoder(), chunks: string[] = [];

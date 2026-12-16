@@ -1,0 +1,426 @@
+import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { posix, win32 } from "node:path";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { devspaceWorkspaceIds, rankedWorkspaces, workspaceSchema, type BridgeRequest, type Workspace } from "../shared/diff";
+import { extractMentionedFileTargets, parseFileTarget, type ParsedFileTarget } from "../shared/file-links";
+import {
+  fileReadSchema,
+  fileResolveResultSchema,
+  fileStatResultSchema,
+  turnFilesTimelineSchema,
+  type FileResolveResult,
+  type TurnFileItem,
+} from "../shared/files";
+
+export type BridgeCaller = (input: BridgeRequest) => Promise<unknown>;
+type LocalStatFn = (path: string) => Promise<"file" | "dir" | "missing">;
+
+const MAX_TURN_FILES = 12;
+const MAX_STAT_BATCH = 32;
+const PROJECT_HOST_ABSOLUTE = /^\/(?:Users|Volumes)\//;
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:\//;
+
+function normalizeSlashes(value: string): string {
+  const out = value.replace(/\\/g, "/");
+  return out.length > 1 && !/^[A-Za-z]:\/$/.test(out) ? out.replace(/\/+$/, "") : out;
+}
+
+function workspaceDisplayName(workspace: Workspace): string {
+  const clean = normalizeSlashes(workspace.root);
+  return clean.slice(clean.lastIndexOf("/") + 1) || workspace.id;
+}
+
+function isWindowsPath(value: string): boolean {
+  return WINDOWS_DRIVE_PREFIX.test(value);
+}
+
+function isProjectHostAbsolutePath(value: string): boolean {
+  return PROJECT_HOST_ABSOLUTE.test(value) || isWindowsPath(value);
+}
+
+function isLegacyStatUnsupportedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Invalid sidecar request/i.test(message);
+}
+
+function matchWorkspaceForAbsolutePath(
+  absPath: string,
+  workspaces: readonly Workspace[],
+  sessionIds: ReadonlySet<string>,
+): { workspace: Workspace; relPath: string } | null {
+  const cleanTarget = normalizeSlashes(absPath);
+  let best: { workspace: Workspace; relPath: string; rootLen: number; inSession: boolean } | null = null;
+
+  for (const workspace of workspaces) {
+    if (workspace.missing) continue;
+    const cleanRoot = normalizeSlashes(workspace.root);
+    const caseInsensitive = isWindowsPath(cleanRoot) || isWindowsPath(cleanTarget);
+    const targetCmp = caseInsensitive ? cleanTarget.toLowerCase() : cleanTarget;
+    const rootCmp = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+
+    let relPath: string | null = null;
+    if (targetCmp === rootCmp) {
+      relPath = "";
+    } else if (targetCmp.startsWith(`${rootCmp}/`)) {
+      relPath = cleanTarget.slice(cleanRoot.length + 1);
+    }
+    if (relPath === null) continue;
+
+    const inSession = sessionIds.has(workspace.id);
+    const rootLen = cleanRoot.length;
+    if (
+      !best ||
+      rootLen > best.rootLen ||
+      (rootLen === best.rootLen && inSession && !best.inSession) ||
+      (rootLen === best.rootLen && inSession === best.inSession && workspace.lastUsedAt > best.workspace.lastUsedAt)
+    ) {
+      best = { workspace, relPath, rootLen, inSession };
+    }
+  }
+
+  return best ? { workspace: best.workspace, relPath: best.relPath } : null;
+}
+
+function resolveRelativeFromBase(basePath: string | undefined, targetPath: string): { path: string; escaped: boolean } {
+  const cleanBase = basePath ? normalizeSlashes(basePath).replace(/^\/+|\/+$/g, "") : "";
+  const stack = cleanBase ? cleanBase.split("/").slice(0, -1) : [];
+  for (const seg of targetPath.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return { path: "", escaped: true };
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return { path: stack.join("/"), escaped: false };
+}
+
+function stripLeadingDotSlash(path: string): string {
+  return path.replace(/^(?:\.\/)+/, "");
+}
+
+function resolveCwdPath(cwd: string, relPath: string): string {
+  const cleanRel = stripLeadingDotSlash(relPath);
+  if (/^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\")) {
+    return win32.resolve(cwd, cleanRel);
+  }
+  return posix.resolve(cwd, cleanRel);
+}
+
+function relativeCandidatesForWorkspace(targetPath: string, workspace: Workspace): string[] {
+  const clean = stripLeadingDotSlash(targetPath);
+  const candidates = [clean];
+  const name = workspaceDisplayName(workspace);
+  if (clean.startsWith(`${name}/`)) {
+    const stripped = clean.slice(name.length + 1);
+    if (stripped) candidates.push(stripped);
+  }
+  return candidates;
+}
+
+async function defaultStatLocal(targetPath: string): Promise<"file" | "dir" | "missing"> {
+  try {
+    const info = await stat(targetPath);
+    return info.isFile() ? "file" : info.isDirectory() ? "dir" : "missing";
+  } catch {
+    return "missing";
+  }
+}
+
+async function statViaSidecar(
+  request: BridgeCaller,
+  workspaceId: string,
+  paths: readonly string[],
+  allowReadFallback: boolean,
+): Promise<Map<string, "file" | "dir" | "missing"> | "unsupported"> {
+  const unique = [...new Set(paths)];
+  const kinds = new Map<string, "file" | "dir" | "missing">();
+  if (!unique.length) return kinds;
+
+  for (let i = 0; i < unique.length; i += MAX_STAT_BATCH) {
+    const chunk = unique.slice(i, i + MAX_STAT_BATCH);
+    try {
+      const parsed = fileStatResultSchema.parse(await request({ op: "files-stat", workspaceId, paths: chunk }));
+      for (let j = 0; j < chunk.length; j++) {
+        const entry = parsed.entries[j];
+        kinds.set(chunk[j], entry?.kind ?? "missing");
+      }
+    } catch (error) {
+      if (!isLegacyStatUnsupportedError(error)) throw error;
+      if (!allowReadFallback) return "unsupported";
+      for (const candidate of chunk) {
+        if (!candidate) {
+          try {
+            await request({ op: "files-list", workspaceId, path: "" });
+            kinds.set(candidate, "dir");
+          } catch {
+            kinds.set(candidate, "missing");
+          }
+          continue;
+        }
+        try {
+          fileReadSchema.parse(await request({ op: "files-read", workspaceId, path: candidate }));
+          kinds.set(candidate, "file");
+        } catch {
+          try {
+            await request({ op: "files-list", workspaceId, path: candidate });
+            kinds.set(candidate, "dir");
+          } catch {
+            kinds.set(candidate, "missing");
+          }
+        }
+      }
+    }
+  }
+  return kinds;
+}
+
+function lineFields(parsed: ParsedFileTarget): { lineStart?: number; lineEnd?: number } {
+  const out: { lineStart?: number; lineEnd?: number } = {};
+  if (parsed.lineStart !== undefined) out.lineStart = parsed.lineStart;
+  if (parsed.lineEnd !== undefined) out.lineEnd = parsed.lineEnd;
+  return out;
+}
+
+export async function resolveFileTarget(input: {
+  agentId: string;
+  rawTarget: string;
+  decodeHref?: boolean;
+  baseWorkspaceId?: string;
+  basePath?: string;
+  pinnedWorkspaceId?: string;
+  mode: "local" | "remote";
+  request: BridgeCaller;
+  paseo: PluginHandlerContext["paseo"];
+  statLocal?: LocalStatFn;
+}): Promise<FileResolveResult> {
+  const parsed = parseFileTarget(input.rawTarget, { decodeHref: input.decodeHref });
+  if (!parsed) return { status: "not_found" };
+  const lines = lineFields(parsed);
+  const statLocal = input.statLocal ?? defaultStatLocal;
+
+  const catalog = z.array(workspaceSchema).parse(await input.request({ op: "catalog" }));
+  const active = catalog.filter((w) => !w.missing);
+
+  // 1. Explicit base workspace (e.g., relative link clicked inside an open DevSpace Markdown preview)
+  if (input.baseWorkspaceId && !parsed.absolute) {
+    const baseWs = active.find((w) => w.id === input.baseWorkspaceId);
+    if (!baseWs) return { status: "outside_workspace" };
+    const rel = resolveRelativeFromBase(input.basePath, parsed.path);
+    if (rel.escaped) return { status: "outside_workspace" };
+    const candidates = [rel.path];
+    const rootFallback = resolveRelativeFromBase("", parsed.path);
+    if (!rootFallback.escaped && rootFallback.path !== rel.path) candidates.push(rootFallback.path);
+    const kinds = await statViaSidecar(input.request, baseWs.id, candidates, true);
+    if (kinds !== "unsupported") {
+      for (const candidate of candidates) {
+        const kind = kinds.get(candidate);
+        if (kind === "file" || kind === "dir") {
+          return fileResolveResultSchema.parse({
+            status: "found",
+            workspaceId: baseWs.id,
+            workspaceRoot: baseWs.root,
+            workspaceName: workspaceDisplayName(baseWs),
+            path: candidate,
+            kind,
+            ...lines,
+          });
+        }
+      }
+    }
+    return { status: "not_found" };
+  }
+
+  let timeline: unknown = null;
+  try {
+    timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
+  } catch {
+    timeline = null;
+  }
+
+  const ranked = timeline ? rankedWorkspaces(timeline, active, input.pinnedWorkspaceId) : [];
+  const sessionIds = new Set(ranked.map((w) => w.id));
+
+  // 2. Absolute path
+  if (parsed.absolute) {
+    const matched = matchWorkspaceForAbsolutePath(parsed.path, active, sessionIds);
+    if (matched) {
+      const kinds = await statViaSidecar(input.request, matched.workspace.id, [matched.relPath], true);
+      if (kinds !== "unsupported") {
+        const kind = kinds.get(matched.relPath);
+        if (kind === "file" || kind === "dir") {
+          return fileResolveResultSchema.parse({
+            status: "found",
+            workspaceId: matched.workspace.id,
+            workspaceRoot: matched.workspace.root,
+            workspaceName: workspaceDisplayName(matched.workspace),
+            path: matched.relPath,
+            kind,
+            ...lines,
+          });
+        }
+      }
+      return { status: "not_found" };
+    }
+    if (input.baseWorkspaceId || isProjectHostAbsolutePath(parsed.path) || input.mode !== "remote") {
+      return { status: "outside_workspace" };
+    }
+    if ((await statLocal(parsed.path)) === "file") {
+      return fileResolveResultSchema.parse({ status: "vps_file", path: parsed.path, ...lines });
+    }
+    return { status: "not_found" };
+  }
+
+  // 3. Relative path from chat
+  for (const workspace of ranked.slice(0, 4)) {
+    const candidates = relativeCandidatesForWorkspace(parsed.path, workspace);
+    const kinds = await statViaSidecar(input.request, workspace.id, candidates, true);
+    if (kinds === "unsupported") continue;
+    for (const candidate of candidates) {
+      const kind = kinds.get(candidate);
+      if (kind === "file" || kind === "dir") {
+        return fileResolveResultSchema.parse({
+          status: "found",
+          workspaceId: workspace.id,
+          workspaceRoot: workspace.root,
+          workspaceName: workspaceDisplayName(workspace),
+          path: candidate,
+          kind,
+          ...lines,
+        });
+      }
+    }
+  }
+
+  // 4. Verified VPS fallback (remote mode, chat clicks only)
+  if (input.mode === "remote") {
+    const timelineAgent = (timeline as { agent?: { cwd?: string } | null } | null)?.agent;
+    const cwd = timelineAgent?.cwd ?? (await input.paseo.agents.ref(input.agentId).refresh().catch(() => null))?.agent?.cwd;
+    if (cwd) {
+      const vpsPath = resolveCwdPath(cwd, parsed.path);
+      if ((await statLocal(vpsPath)) === "file") {
+        return fileResolveResultSchema.parse({ status: "vps_file", path: vpsPath, ...lines });
+      }
+    }
+  }
+
+  return { status: "not_found" };
+}
+
+type TimelineEntryLike = {
+  turnId?: string;
+  item?: { type?: string; text?: string; messageId?: string };
+};
+
+function selectTurnEntries(entries: readonly TimelineEntryLike[], turnId?: string | null): TimelineEntryLike[] {
+  if (turnId) {
+    const hasTurnIds = entries.some((entry) => typeof entry.turnId === "string" && entry.turnId.length > 0);
+    if (hasTurnIds) return entries.filter((entry) => entry.turnId === turnId);
+  }
+  let lastUser = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.item?.type === "user_message") {
+      lastUser = i;
+      break;
+    }
+  }
+  return lastUser >= 0 ? entries.slice(lastUser + 1) : [...entries];
+}
+
+export async function publishTurnFiles(input: {
+  agentId: string;
+  turnId?: string | null;
+  request: BridgeCaller;
+  paseo: PluginHandlerContext["paseo"];
+}): Promise<number> {
+  const timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
+  if (!timeline || timeline.error) return 0;
+  if (!devspaceWorkspaceIds(timeline).length) return 0;
+
+  const entries = (Array.isArray(timeline.entries) ? timeline.entries : []) as TimelineEntryLike[];
+  const turnEntries = selectTurnEntries(entries, input.turnId);
+  const assistantMessages = turnEntries
+    .map((entry) => entry.item)
+    .filter((item): item is { type: "assistant_message"; text: string; messageId?: string } =>
+      item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim().length > 0,
+    );
+  if (!assistantMessages.length) return 0;
+
+  const mentioned = extractMentionedFileTargets(assistantMessages.map((m) => m.text).join("\n\n"), 24);
+  if (!mentioned.length) return 0;
+
+  const catalog = z.array(workspaceSchema).parse(await input.request({ op: "catalog" }));
+  const active = catalog.filter((w) => !w.missing);
+  if (!active.length) return 0;
+
+  const ranked = rankedWorkspaces(timeline, active).slice(0, 4);
+  const sessionIds = new Set(ranked.map((w) => w.id));
+
+  type Probe = { workspace: Workspace; path: string };
+  const probesPerTarget: Probe[][] = mentioned.map((target) => {
+    if (target.absolute) {
+      const matched = matchWorkspaceForAbsolutePath(target.path, active, sessionIds);
+      return matched && matched.relPath ? [{ workspace: matched.workspace, path: matched.relPath }] : [];
+    }
+    const probes: Probe[] = [];
+    for (const workspace of ranked) {
+      for (const candidate of relativeCandidatesForWorkspace(target.path, workspace)) {
+        if (candidate) probes.push({ workspace, path: candidate });
+      }
+    }
+    return probes;
+  });
+
+  const pathsByWorkspace = new Map<string, string[]>();
+  for (const probes of probesPerTarget) {
+    for (const probe of probes) {
+      const list = pathsByWorkspace.get(probe.workspace.id) ?? [];
+      list.push(probe.path);
+      pathsByWorkspace.set(probe.workspace.id, list);
+    }
+  }
+  if (!pathsByWorkspace.size) return 0;
+
+  const resultsByWorkspace = new Map<string, Map<string, "file" | "dir" | "missing">>();
+  for (const [wsId, paths] of pathsByWorkspace) {
+    const statResult = await statViaSidecar(input.request, wsId, paths, false);
+    if (statResult === "unsupported") return 0;
+    resultsByWorkspace.set(wsId, statResult);
+  }
+
+  const seen = new Set<string>();
+  const files: TurnFileItem[] = [];
+  for (let i = 0; i < mentioned.length; i++) {
+    const target = mentioned[i];
+    const hit = probesPerTarget[i].find((probe) => resultsByWorkspace.get(probe.workspace.id)?.get(probe.path) === "file");
+    if (!hit) continue;
+    const key = `${hit.workspace.id}:${hit.path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item: TurnFileItem = {
+      workspaceId: hit.workspace.id,
+      workspaceName: workspaceDisplayName(hit.workspace),
+      path: hit.path,
+      ...lineFields(target),
+    };
+    files.push(item);
+    if (files.length >= MAX_TURN_FILES) break;
+  }
+
+  if (!files.length) return 0;
+  const payload = turnFilesTimelineSchema.parse({ files });
+  const lastMsg = assistantMessages[assistantMessages.length - 1];
+  const turnKey = input.turnId?.trim() || createHash("sha256").update(lastMsg.messageId || assistantMessages.map((m) => m.text).join("\n")).digest("hex").slice(0, 16);
+
+  await input.paseo.agents.ref(input.agentId).timeline.append({
+    type: "plugin",
+    id: `devspace-files:${turnKey}`,
+    kind: "devspace-files",
+    version: 1,
+    data: payload,
+  });
+  return files.length;
+}

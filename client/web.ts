@@ -1,5 +1,8 @@
 import { Platform, type ViewStyle } from "react-native";
 import { codeAppearance, type CodeAppearance } from "../shared/appearance";
+import { findInterceptableLink, type InterceptedFileLink } from "./link-match";
+
+export { findInterceptableLink, type InterceptedFileLink };
 
 // Paseo 0.15.x exposes only colors through PluginTheme. Keep its read-only web
 // appearance-storage adapter isolated here until the public SDK exposes typography.
@@ -87,7 +90,7 @@ export function installSelectionCursor(foreground: string, surface: string) {
 }
 
 
-type DismissEvent = { key?: string; metaKey?: boolean; ctrlKey?: boolean; target?: SelectionElement | null; preventDefault?(): void; stopPropagation?(): void };
+type DismissEvent = { button?: number; key?: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: SelectionElement | null; preventDefault?(): void; stopPropagation?(): void };
 export function popoverScopeProps(scope: string) {
   return Platform.OS === "web" ? { dataSet: { devspacePopoverScope: scope } } : {};
 }
@@ -106,4 +109,65 @@ export function watchSaveShortcut(save: () => void) {
   const key = (event: DismissEvent) => { if ((event.metaKey || event.ctrlKey) && event.key?.toLowerCase() === "s") { event.preventDefault?.(); event.stopPropagation?.(); save(); } };
   window.addEventListener("keydown", key, true);
   return () => window.removeEventListener("keydown", key, true);
+}
+
+/** Tag an open DevSpace file Markdown preview so relative links resolve inside that workspace. */
+export function filePanelScopeProps(scope: {
+  instId: string;
+  agentId: string;
+  paseoWorkspaceId: string;
+  workspaceId: string;
+  path: string;
+}): Record<string, unknown> {
+  return Platform.OS === "web"
+    ? {
+        dataSet: {
+          devspaceFilePanel: scope.instId,
+          devspaceFileAgent: scope.agentId,
+          devspaceFileWorkspace: scope.paseoWorkspaceId,
+          devspaceFileSourceWs: scope.workspaceId,
+          devspaceFilePath: scope.path,
+        },
+      }
+    : {};
+}
+
+/** Tag a DevSpace-bound chat transcript container so capture-phase click interception stays strictly scoped. */
+export function chatLinkAnchorProps(info: {
+  instId: string;
+  agentId: string;
+  paseoWorkspaceId: string;
+  roots: readonly string[];
+}): Record<string, unknown> {
+  return Platform.OS === "web"
+    ? {
+        dataSet: {
+          devspaceChatInst: info.instId,
+          devspaceChatAgent: info.agentId,
+          devspaceChatWorkspace: info.paseoWorkspaceId,
+          devspaceChatRoots: JSON.stringify(info.roots),
+        },
+      }
+    : {};
+}
+
+/**
+ * Capture-phase click listener for desktop/web that intercepts file links strictly inside
+ * this installation's DevSpace chat transcripts and open DevSpace file Markdown previews.
+ */
+export function watchChatFileLinks(instId: string, onOpen: (link: InterceptedFileLink) => void): () => void {
+  if (Platform.OS !== "web" || typeof window === "undefined") return () => {};
+  const handleClick = (event: DismissEvent) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed) return;
+    const matched = findInterceptableLink(event.target, instId);
+    if (!matched) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    onOpen(matched);
+  };
+  window.addEventListener("click", handleClick, true);
+  return () => window.removeEventListener("click", handleClick, true);
 }
