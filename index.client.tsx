@@ -1,4 +1,4 @@
-import type { PluginAgentPanelProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginAgentPanelProps, PluginButtonRegistration, PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import { CleanupStatusPanel } from "./client/cleanup-status-panel";
@@ -9,13 +9,41 @@ import { DevSpaceFilePanel } from "./client/file-panel";
 import { createTurnFilesRenderer } from "./client/turn-files";
 import { watchChatFileLinks, type InterceptedFileLink } from "./client/web";
 import { catalogRpc } from "./shared/diff";
-import { devspaceFileParamsSchema, fileResolveRpc, turnFilesTimelineSchema } from "./shared/files";
+import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, fileResolveRpc, turnFilesTimelineSchema } from "./shared/files";
 import { messages } from "./client/messages";
 
 export default function contribute(client: PluginClientContext) {
-  const instId = `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const bindingStore = new DevSpaceBindingStore();
   const cleanups: Array<() => void> = [];
+  let ownHostId: string | null = null;
+  const registerHostId = (hostId: string) => {
+    if (hostId) ownHostId = hostId;
+  };
+
+  // External timeline hosts (such as BetterSidechat) evaluate client bundles in a restricted
+  // sandbox without workspaceLayout or openPanel; only register timeline renderers there so we
+  // never duplicate global click listeners or background catalog polling.
+  const hasWorkspaceLayout = typeof client.workspaceLayout === "function";
+  const isTimelineOnlySandbox = !hasWorkspaceLayout && typeof client.openPanel !== "function";
+  if (isTimelineOnlySandbox) {
+    if (typeof client.addTimelineRenderer === "function") {
+      const TurnFiles = createTurnFilesRenderer(bindingStore);
+      cleanups.push(client.addTimelineRenderer({
+        kind: "devspace-files",
+        version: 1,
+        schema: turnFilesTimelineSchema,
+        Component: TurnFiles,
+      }));
+    }
+    return () => {
+      for (const cleanup of cleanups) {
+        try { cleanup(); } catch { /* ignore teardown errors */ }
+      }
+      cleanups.length = 0;
+    };
+  }
+
+  const instId = `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const toasts = new Map<symbol, ToastApi>();
   const registerToast = (toast: ToastApi) => {
     const token = Symbol();
@@ -28,21 +56,21 @@ export default function contribute(client: PluginClientContext) {
 
   const ScopedDiffPanel = (props: PluginAgentPanelProps) => <DiffPanel {...props} instId={instId} />;
   const ScopedCleanupPanel = (props: PluginAgentPanelProps) => <CleanupPanel {...props} instId={instId} />;
-  const ScopedFilePanel = (props: PluginAgentPanelProps<z.output<typeof devspaceFileParamsSchema>>) => (
-    <DevSpaceFilePanel {...props} instId={instId} registerToast={registerToast} />
+  const ScopedFilePanel = (props: PluginWorkspacePanelProps<z.output<typeof devspaceFileParamsSchema>>) => (
+    <DevSpaceFilePanel {...props} instId={instId} registerToast={registerToast} registerHostId={registerHostId} />
   );
-  const TurnFiles = createTurnFilesRenderer(bindingStore, registerToast);
-  const ChatLinkAnchor = createChatLinkAnchor(instId, bindingStore, registerToast);
+  const TurnFiles = createTurnFilesRenderer(bindingStore, registerToast, registerHostId);
+  const ChatLinkAnchor = createChatLinkAnchor(instId, bindingStore, registerToast, registerHostId);
 
   cleanups.push(client.addAgentPanel({ id: "devspace-diff", title: messages.message("panelTitle"), icon: "FileDiff", locations: ["explorer", "workspace"], Component: ScopedDiffPanel }));
   cleanups.push(client.addAgentPanel({ id: "devspace-cleanup", title: messages.message("cleanupTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: ScopedCleanupPanel }));
-  cleanups.push(client.addAgentPanel({
+  cleanups.push(client.addWorkspacePanel({
     id: "devspace-file",
     title: messages.message("filePanelTitle"),
     icon: "FileText",
     locations: ["workspace", "explorer"],
     params: devspaceFileParamsSchema,
-    identity: (p) => `${p.agentId}:${p.kind ?? "file"}:${p.workspaceId}:${p.path}`,
+    identity: (p) => `${p.kind ?? "file"}:${p.workspaceId}:${p.path}`,
     Component: ScopedFilePanel,
   }));
   cleanups.push(client.addCommandCenterItem({ id: "cleanup-worktree", title: messages.message("cleanupTitle"), icon: "FolderMinus", keywords: ["DevSpace", "worktree", "cleanup", "archive"], context: "agent", onSelect: ({ openPanel }) => openPanel("devspace-cleanup", { location: "explorer" }) }));
@@ -89,7 +117,7 @@ export default function contribute(client: PluginClientContext) {
     void (async () => {
       try {
         const resolved = await client.rpc(fileResolveRpc, {
-          agentId: link.agentId,
+          ...(link.agentId ? { agentId: link.agentId } : {}),
           rawTarget: link.rawHref,
           decodeHref: !link.recognizedLink,
           ...(link.baseWorkspaceId ? { baseWorkspaceId: link.baseWorkspaceId } : {}),
@@ -99,9 +127,9 @@ export default function contribute(client: PluginClientContext) {
         if (resolved.status === "found") {
           client.workspaceLayout(link.paseoWorkspaceId).open(
             {
-              panelId: "devspace-file",
+              panelId: DEVSPACE_FILE_PANEL_ID,
               params: {
-                agentId: link.agentId,
+                ...(link.agentId ? { agentId: link.agentId } : {}),
                 workspaceId: resolved.workspaceId,
                 ...(resolved.workspaceName ? { workspaceName: resolved.workspaceName } : {}),
                 path: resolved.path,
@@ -133,7 +161,8 @@ export default function contribute(client: PluginClientContext) {
           return;
         }
         showErrorToast(client.i18n.t(messages, "fileNotFound", { path: link.rawHref }));
-      } catch {
+      } catch (error) {
+        console.error("[DevSpace Diff] Failed to resolve or open chat file link:", link.rawHref, error);
         if (!lifetime.signal.aborted) {
           showErrorToast(client.i18n.t(messages, "fileResolveFailed", { path: link.rawHref }));
         }
@@ -142,7 +171,27 @@ export default function contribute(client: PluginClientContext) {
       }
     })();
   };
-  cleanups.push(watchChatFileLinks(instId, openChatFileTarget));
+  const getHostScope = () => {
+    const workspaceIds = new Set<string>();
+    for (const agent of agents.values()) {
+      if (agent.workspaceId) workspaceIds.add(agent.workspaceId);
+    }
+    return {
+      hostId: ownHostId,
+      workspaceIds,
+      rootsForWorkspace: (paseoWorkspaceId: string) => {
+        const roots = new Set<string>();
+        for (const agent of agents.values()) {
+          if (agent.workspaceId !== paseoWorkspaceId) continue;
+          for (const root of bindingStore.get(agent.id)?.roots ?? []) roots.add(root);
+        }
+        return [...roots];
+      },
+    };
+  };
+  if (hasWorkspaceLayout) {
+    cleanups.push(watchChatFileLinks(instId, openChatFileTarget, getHostScope));
+  }
 
   const register = async (agent: Agent, force = false) => {
     if (lifetime.signal.aborted || !agent.workspaceId) return;

@@ -9,6 +9,12 @@ export type InterceptedFileLink = {
   basePath?: string;
 };
 
+export type HostLinkScope = {
+  hostId?: string | null;
+  workspaceIds?: ReadonlySet<string>;
+  rootsForWorkspace?(workspaceId: string): readonly string[];
+};
+
 type DomElement = {
   nodeType?: number;
   parentElement?: DomElement | null;
@@ -51,10 +57,16 @@ function parseRoots(raw: string | null): string[] {
 
 /**
  * Pure DOM-tree matcher for desktop/web file link interception.
- * Strictly scopes matches to either a `[data-devspace-file-panel]` belonging to `instId`
- * or an `[data-testid="agent-chat-scroll"]` containing a matching `[data-devspace-chat-inst]`.
+ * Strictly scopes matches to:
+ * 1. `[data-devspace-file-panel]` belonging to `instId`
+ * 2. `[data-testid="agent-chat-scroll"]` containing a matching `[data-devspace-chat-inst]`
+ * 3. `[data-sidechat-panel-scope]` containing a DevSpace turn-files marker owned by `hostScope`
  */
-export function findInterceptableLink(target: unknown, instId: string): InterceptedFileLink | null {
+export function findInterceptableLink(
+  target: unknown,
+  instId: string,
+  hostScope?: HostLinkScope,
+): InterceptedFileLink | null {
   if (!instId) return null;
   const el = asElement(target);
   if (!el) return null;
@@ -75,11 +87,11 @@ export function findInterceptableLink(target: unknown, instId: string): Intercep
   if (filePanel) {
     const panelInst = readData(filePanel, "data-devspace-file-panel", "devspaceFilePanel");
     if (panelInst !== instId) return null;
-    const agentId = readData(filePanel, "data-devspace-file-agent", "devspaceFileAgent");
+    const agentId = readData(filePanel, "data-devspace-file-agent", "devspaceFileAgent") ?? "";
     const paseoWorkspaceId = readData(filePanel, "data-devspace-file-workspace", "devspaceFileWorkspace");
     const baseWorkspaceId = readData(filePanel, "data-devspace-file-source-ws", "devspaceFileSourceWs");
     const basePath = readData(filePanel, "data-devspace-file-path", "devspaceFilePath");
-    if (!agentId || !paseoWorkspaceId || !baseWorkspaceId || basePath === null) return null;
+    if (!paseoWorkspaceId || !baseWorkspaceId || basePath === null) return null;
     return {
       agentId,
       paseoWorkspaceId,
@@ -91,23 +103,49 @@ export function findInterceptableLink(target: unknown, instId: string): Intercep
   }
 
   const chatScroll = anchor.closest?.('[data-testid="agent-chat-scroll"]') ?? null;
-  if (!chatScroll) return null;
+  if (chatScroll) {
+    const marker = chatScroll.querySelector?.(`[data-devspace-chat-inst="${escapeAttrValue(instId)}"]`) ?? null;
+    if (!marker) return null;
+    if (readData(marker, "data-devspace-chat-inst", "devspaceChatInst") !== instId) return null;
 
-  const marker = chatScroll.querySelector?.(`[data-devspace-chat-inst="${escapeAttrValue(instId)}"]`) ?? null;
-  if (!marker) return null;
-  if (readData(marker, "data-devspace-chat-inst", "devspaceChatInst") !== instId) return null;
+    const agentId = readData(marker, "data-devspace-chat-agent", "devspaceChatAgent");
+    const paseoWorkspaceId = readData(marker, "data-devspace-chat-workspace", "devspaceChatWorkspace");
+    if (!agentId || !paseoWorkspaceId) return null;
 
-  const agentId = readData(marker, "data-devspace-chat-agent", "devspaceChatAgent");
-  const paseoWorkspaceId = readData(marker, "data-devspace-chat-workspace", "devspaceChatWorkspace");
-  if (!agentId || !paseoWorkspaceId) return null;
+    const roots = parseRoots(readData(marker, "data-devspace-chat-roots", "devspaceChatRoots"));
+    if (isLikelyRemoteSystemPath(parsed.path, roots)) return null;
 
-  const roots = parseRoots(readData(marker, "data-devspace-chat-roots", "devspaceChatRoots"));
-  if (isLikelyRemoteSystemPath(parsed.path, roots)) return null;
+    return {
+      agentId,
+      paseoWorkspaceId,
+      rawHref,
+      recognizedLink,
+    };
+  }
 
-  return {
-    agentId,
-    paseoWorkspaceId,
-    rawHref,
-    recognizedLink,
-  };
+  const sidechatPanel = anchor.closest?.("[data-sidechat-panel-scope]") ?? null;
+  if (sidechatPanel && hostScope) {
+    const turnMarker = sidechatPanel.querySelector?.("[data-devspace-turn-workspace]") ?? null;
+    if (!turnMarker) return null;
+    const turnHostId = readData(turnMarker, "data-devspace-turn-host", "devspaceTurnHost");
+    const agentId = readData(turnMarker, "data-devspace-turn-agent", "devspaceTurnAgent");
+    const paseoWorkspaceId = readData(turnMarker, "data-devspace-turn-workspace", "devspaceTurnWorkspace");
+    if (!agentId || !paseoWorkspaceId) return null;
+    if (hostScope.hostId && turnHostId && hostScope.hostId !== turnHostId) return null;
+    const ownsHost = Boolean(hostScope.hostId && turnHostId && hostScope.hostId === turnHostId);
+    const ownsWorkspace = Boolean(hostScope.workspaceIds?.has(paseoWorkspaceId));
+    if (!ownsHost && !ownsWorkspace) return null;
+
+    const roots = hostScope.rootsForWorkspace?.(paseoWorkspaceId) ?? [];
+    if (isLikelyRemoteSystemPath(parsed.path, roots)) return null;
+
+    return {
+      agentId,
+      paseoWorkspaceId,
+      rawHref,
+      recognizedLink,
+    };
+  }
+
+  return null;
 }

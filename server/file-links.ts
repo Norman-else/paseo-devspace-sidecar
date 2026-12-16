@@ -186,7 +186,7 @@ function lineFields(parsed: ParsedFileTarget): { lineStart?: number; lineEnd?: n
 }
 
 export async function resolveFileTarget(input: {
-  agentId: string;
+  agentId?: string;
   rawTarget: string;
   decodeHref?: boolean;
   baseWorkspaceId?: string;
@@ -235,10 +235,12 @@ export async function resolveFileTarget(input: {
   }
 
   let timeline: unknown = null;
-  try {
-    timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
-  } catch {
-    timeline = null;
+  if (input.agentId) {
+    try {
+      timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
+    } catch {
+      timeline = null;
+    }
   }
 
   const ranked = timeline ? rankedWorkspaces(timeline, active, input.pinnedWorkspaceId) : [];
@@ -296,7 +298,7 @@ export async function resolveFileTarget(input: {
   }
 
   // 4. Verified VPS fallback (remote mode, chat clicks only)
-  if (input.mode === "remote") {
+  if (input.mode === "remote" && input.agentId) {
     const timelineAgent = (timeline as { agent?: { cwd?: string } | null } | null)?.agent;
     const cwd = timelineAgent?.cwd ?? (await input.paseo.agents.ref(input.agentId).refresh().catch(() => null))?.agent?.cwd;
     if (cwd) {
@@ -332,6 +334,7 @@ function selectTurnEntries(entries: readonly TimelineEntryLike[], turnId?: strin
 
 export async function publishTurnFiles(input: {
   agentId: string;
+  paseoWorkspaceId?: string | null;
   turnId?: string | null;
   request: BridgeCaller;
   paseo: PluginHandlerContext["paseo"];
@@ -411,7 +414,23 @@ export async function publishTurnFiles(input: {
   }
 
   if (!files.length) return 0;
-  const payload = turnFilesTimelineSchema.parse({ files });
+  const timelineAgent = (timeline as { agent?: { workspaceId?: string | null; labels?: Record<string, string> } | null }).agent;
+  let paseoWorkspaceId =
+    input.paseoWorkspaceId?.trim() ||
+    timelineAgent?.workspaceId ||
+    timelineAgent?.labels?.["paseo-better-sidechat.workspaceId"] ||
+    undefined;
+  if (!paseoWorkspaceId) {
+    const refreshed = await input.paseo.agents.ref(input.agentId).refresh().catch(() => null);
+    paseoWorkspaceId =
+      refreshed?.agent?.workspaceId ||
+      refreshed?.agent?.labels?.["paseo-better-sidechat.workspaceId"] ||
+      undefined;
+  }
+  const payload = turnFilesTimelineSchema.parse({
+    files,
+    ...(paseoWorkspaceId ? { paseoWorkspaceId } : {}),
+  });
   const lastMsg = assistantMessages[assistantMessages.length - 1];
   const turnKey = input.turnId?.trim() || createHash("sha256").update(lastMsg.messageId || assistantMessages.map((m) => m.text).join("\n")).digest("hex").slice(0, 16);
 

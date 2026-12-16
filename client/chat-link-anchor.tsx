@@ -14,13 +14,15 @@ export function createChatLinkAnchor(
   instId: string,
   store: DevSpaceBindingStore,
   registerToast?: (toast: ToastApi) => () => void,
+  registerHostId?: (hostId: string) => void,
 ): ComponentType<PluginChatFooterItemProps> {
-  return function ChatLinkAnchor({ agentId }: PluginChatFooterItemProps) {
+  return function ChatLinkAnchor({ agentId, host }: PluginChatFooterItemProps) {
     const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
     const binding = useAgentBinding(store, agentId);
     const toast = useToast();
 
     useEffect(() => registerToast?.(toast), [toast]);
+    useEffect(() => { registerHostId?.(host.id); }, [host.id]);
 
     if (Platform.OS !== "web" || !binding?.hasDevSpaceSession || !workspaceId) {
       return null;

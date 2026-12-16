@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { Pressable, Text, View } from "react-native";
-import { useAgent, useWorkspaceLayout, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useWorkspaceLayout, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import { disambiguateFileLabels } from "../shared/file-links";
-import type { turnFilesTimelineSchema, TurnFileItem } from "../shared/files";
+import { DEVSPACE_FILE_PANEL_ID, type turnFilesTimelineSchema, type TurnFileItem } from "../shared/files";
 import type { DevSpaceBindingStore } from "./binding-store";
 import { FileTypeIcon } from "./file-icon";
 import { useMessages } from "./messages";
 import type { Colors } from "./review-ui";
+import { turnFilesScopeProps } from "./web";
 
 const COLLAPSED_CHIP_LIMIT = 5;
+const cachedAgentWorkspaceIds = new Map<string, string>();
+const inFlightWorkspaceLookups = new Map<string, Promise<string | null>>();
 
 function formatLineSuffix(file: TurnFileItem): string {
   if (file.lineStart === undefined) return "";
@@ -79,19 +82,64 @@ function FileChip({
 export function createTurnFilesRenderer(
   store: DevSpaceBindingStore,
   registerToast?: (toast: ToastApi) => () => void,
+  registerHostId?: (hostId: string) => void,
 ): ComponentType<PluginTimelineItemProps<z.output<typeof turnFilesTimelineSchema>>> {
-  return function TurnFiles({ agentId, item, theme, layout }: PluginTimelineItemProps<z.output<typeof turnFilesTimelineSchema>>) {
+  return function TurnFiles({ agentId, host, item, theme, layout }: PluginTimelineItemProps<z.output<typeof turnFilesTimelineSchema>>) {
     const { t } = useMessages();
     const toast = useToast();
-    const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
+    const paseo = usePaseo();
+    const cacheKey = `${host.id}:${agentId}`;
+    const agentWorkspaceId = useAgent(agentId, (agent) => agent.workspaceId);
+    const [fetchedWorkspace, setFetchedWorkspace] = useState<{ key: string; workspaceId: string } | null>(null);
+    const fetchedWorkspaceId = fetchedWorkspace?.key === cacheKey ? fetchedWorkspace.workspaceId : null;
+    const workspaceId = agentWorkspaceId || item.data.paseoWorkspaceId || cachedAgentWorkspaceIds.get(cacheKey) || fetchedWorkspaceId;
     const workspaceLayout = useWorkspaceLayout(workspaceId ?? "");
     const [expanded, setExpanded] = useState(false);
+
+    useEffect(() => {
+      registerHostId?.(host.id);
+    }, [host.id]);
 
     useEffect(() => {
       store.markBound(agentId);
     }, [agentId]);
 
     useEffect(() => registerToast?.(toast), [toast]);
+
+    // Background agents (e.g. Sidechat threads) are omitted from Paseo's default useAgent state list;
+    // fall back to the agent handle / refresh for older persisted timeline items lacking paseoWorkspaceId.
+    useEffect(() => {
+      if (agentWorkspaceId || item.data.paseoWorkspaceId || cachedAgentWorkspaceIds.has(cacheKey) || !agentId) return;
+      let cancelled = false;
+      const handle = paseo.agents.ref(agentId);
+      if (handle.workspaceId) {
+        cachedAgentWorkspaceIds.set(cacheKey, handle.workspaceId);
+        setFetchedWorkspace({ key: cacheKey, workspaceId: handle.workspaceId });
+        return;
+      }
+      let lookup = inFlightWorkspaceLookups.get(cacheKey);
+      if (!lookup) {
+        lookup = handle.refresh()
+          .then((res) => {
+            const wsId =
+              res?.agent?.workspaceId ??
+              res?.agent?.labels?.["paseo-better-sidechat.workspaceId"] ??
+              handle.workspaceId ??
+              null;
+            if (wsId) cachedAgentWorkspaceIds.set(cacheKey, wsId);
+            return wsId;
+          })
+          .catch(() => null)
+          .finally(() => {
+            inFlightWorkspaceLookups.delete(cacheKey);
+          });
+        inFlightWorkspaceLookups.set(cacheKey, lookup);
+      }
+      void lookup.then((wsId) => {
+        if (!cancelled && wsId) setFetchedWorkspace({ key: cacheKey, workspaceId: wsId });
+      });
+      return () => { cancelled = true; };
+    }, [agentId, agentWorkspaceId, cacheKey, item.data.paseoWorkspaceId, paseo]);
 
     const files = item.data.files;
     const labels = useMemo(() => disambiguateFileLabels(files), [files]);
@@ -109,7 +157,7 @@ export function createTurnFilesRenderer(
       try {
         workspaceLayout.open(
           {
-            panelId: "devspace-file",
+            panelId: DEVSPACE_FILE_PANEL_ID,
             params: {
               agentId,
               workspaceId: file.workspaceId,
@@ -122,7 +170,8 @@ export function createTurnFilesRenderer(
           },
           { placement: { type: "beside" } },
         );
-      } catch {
+      } catch (error) {
+        console.error("[DevSpace Diff] Failed to open turn file tab:", file.path, error);
         toast.error(t("fileResolveFailed", { path: file.path }));
       }
     };
@@ -130,6 +179,7 @@ export function createTurnFilesRenderer(
     return (
       <View
         testID="devspace-turn-files"
+        {...turnFilesScopeProps({ hostId: host.id, agentId, paseoWorkspaceId: workspaceId })}
         style={{
           flexDirection: "row",
           flexWrap: "wrap",

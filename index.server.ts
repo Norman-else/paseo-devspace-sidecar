@@ -38,7 +38,7 @@ export default function contribute(server: PluginServerContext) {
   server.addHook("agent.open.before", async ({ request }) => { cleanup.assertCanOpen(request.agentId, request.purpose); return request; });
   server.addHook("agent.turn.after", async ({ agent, turnId }, { paseo }) => {
     try { await cleanup.observe(paseo, agent.id, agent.parentAgentId); } catch (error) { console.error("Cleanup association could not be updated:", error instanceof Error ? error.message : "unknown"); }
-    try { await publishTurnFiles({ agentId: agent.id, turnId, request: (await ready).request, paseo }); } catch (error) { console.error("DevSpace turn files could not be published:", error instanceof Error ? error.message : "unknown"); }
+    try { await publishTurnFiles({ agentId: agent.id, paseoWorkspaceId: agent.workspaceId, turnId, request: (await ready).request, paseo }); } catch (error) { console.error("DevSpace turn files could not be published:", error instanceof Error ? error.message : "unknown"); }
   });
   server.handle(catalogRpc, async ({ agentId, pinnedWorkspaceId }, { paseo }) => {
     const receipt = cleanup.receipt(agentId);

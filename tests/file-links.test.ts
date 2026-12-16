@@ -8,6 +8,7 @@ import {
   parseFileTarget,
 } from "../shared/file-links.ts";
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
+import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, turnFilesTimelineSchema } from "../shared/files.ts";
 import { DevSpaceBindingStore } from "../client/binding-store.ts";
 import { findInterceptableLink } from "../client/link-match.ts";
 import {
@@ -784,5 +785,201 @@ test("file-viewer-state tracks FlatList extraData, one-shot highlight scrolling,
   assert.deepEqual(
     nextDirNavOnParams({ dir: "docs", file: "docs/plan.md" }, "docs/specs", false),
     { nav: { dir: "docs/specs", file: undefined }, blocked: false },
+  );
+});
+
+test("devspace-file panel contract uses qualified panel ID, rejects empty params, and accepts optional agentId", () => {
+  assert.equal(DEVSPACE_FILE_PANEL_ID, "paseo-devspace-sidecar/devspace-file");
+  assert.equal(devspaceFileParamsSchema.safeParse({}).success, false);
+  assert.equal(
+    devspaceFileParamsSchema.safeParse({ workspaceId: "ws_dolly", path: "dolly/runtime/loop.py", lineStart: 127, lineEnd: 128 }).success,
+    true,
+  );
+  assert.equal(
+    devspaceFileParamsSchema.safeParse({ agentId: "ag_side", workspaceId: "ws_dolly", path: "dolly/runtime/loop.py" }).success,
+    true,
+  );
+  assert.equal(
+    turnFilesTimelineSchema.safeParse({
+      files: [{ workspaceId: "ws_dolly", workspaceName: "Dolly", path: "dolly/runtime/loop.py" }],
+    }).success,
+    true,
+  );
+  assert.equal(
+    turnFilesTimelineSchema.safeParse({
+      files: [{ workspaceId: "ws_dolly", workspaceName: "Dolly", path: "dolly/runtime/loop.py" }],
+      paseoWorkspaceId: "wks_b97d2f06d31f950d",
+    }).success,
+    true,
+  );
+});
+
+test("publishTurnFiles records paseoWorkspaceId from hook input or agent refresh fallback, and resolveFileTarget works without agentId on baseWorkspaceId", async () => {
+  const appendedFromHook: Array<Record<string, unknown>> = [];
+  const paseoHook = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } }, turnId: "t1" },
+      { item: { type: "assistant_message", text: "Check `dolly/runtime/loop.py:127-128`." }, turnId: "t1" },
+    ],
+    appended: appendedFromHook,
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: p === "dolly/runtime/loop.py" || p === "docs/specs/sibling.md" ? "file" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const count1 = await publishTurnFiles({
+    agentId: "ag_side",
+    paseoWorkspaceId: "wks_dolly_main",
+    turnId: "t1",
+    request,
+    paseo: paseoHook,
+  });
+  assert.equal(count1, 1);
+  assert.equal((appendedFromHook[0].data as { paseoWorkspaceId?: string }).paseoWorkspaceId, "wks_dolly_main");
+
+  const appendedFromRefresh: Array<Record<string, unknown>> = [];
+  const paseoRefresh = {
+    agents: {
+      ref: () => ({
+        refresh: async () => ({
+          agent: {
+            id: "ag_side_bg",
+            cwd: "/home/ubuntu/work",
+            labels: { "paseo-better-sidechat.workspaceId": "wks_from_label" },
+          },
+        }),
+        timeline: {
+          refetch: async () => ({
+            error: null,
+            agent: { id: "ag_side_bg", cwd: "/home/ubuntu/work" },
+            entries: [
+              { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } }, turnId: "t2" },
+              { item: { type: "assistant_message", text: "See `dolly/runtime/loop.py:127-128`." }, turnId: "t2" },
+            ],
+          }),
+          append: async (item: Record<string, unknown>) => { appendedFromRefresh.push(item); return { seq: 1, epoch: "e1" }; },
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof publishTurnFiles>[0]["paseo"];
+
+  const count2 = await publishTurnFiles({ agentId: "ag_side_bg", turnId: "t2", request, paseo: paseoRefresh });
+  assert.equal(count2, 1);
+  assert.equal((appendedFromRefresh[0].data as { paseoWorkspaceId?: string }).paseoWorkspaceId, "wks_from_label");
+
+  const relWithoutAgent = await resolveFileTarget({
+    rawTarget: "./sibling.md",
+    decodeHref: true,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+    mode: "remote",
+    request,
+    paseo: paseoHook,
+  });
+  assert.equal(relWithoutAgent.status, "found");
+  if (relWithoutAgent.status === "found") assert.equal(relWithoutAgent.path, "docs/specs/sibling.md");
+});
+
+test("findInterceptableLink supports workspace-scoped file panels without agentId and multi-host-safe Sidechat green links", () => {
+  const relAnchor = makeMockEl("a", { href: "./sibling.md" });
+  makeMockEl("div", {
+    "data-devspace-file-panel": "inst-a",
+    "data-devspace-file-agent": "",
+    "data-devspace-file-workspace": "pws_1",
+    "data-devspace-file-source-ws": "ws_dolly",
+    "data-devspace-file-path": "docs/specs/main.md",
+  }, [relAnchor]);
+  assert.deepEqual(findInterceptableLink(relAnchor, "inst-a"), {
+    agentId: "",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "./sibling.md",
+    recognizedLink: false,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+  });
+
+  const sideLink = makeMockEl("a", {
+    href: "dolly/runtime/loop.py:127-128",
+    "data-paseo-markdown-recognized-link": "true",
+  });
+  const sideVpsLink = makeMockEl("a", { href: "/etc/hosts" });
+  const turnMarker = makeMockEl("div", {
+    "data-devspace-turn-host": "srv_vps",
+    "data-devspace-turn-agent": "ag_side_1",
+    "data-devspace-turn-workspace": "wks_dolly",
+  });
+  makeMockEl("div", { "data-sidechat-panel-scope": "sc-1" }, [
+    makeMockEl("div", {}, [sideLink, sideVpsLink]),
+    turnMarker,
+  ]);
+
+  // Matching host (by workspaceIds even before hostId is observed) intercepts cleanly.
+  assert.deepEqual(
+    findInterceptableLink(sideLink, "inst-vps", {
+      hostId: null,
+      workspaceIds: new Set(["wks_dolly"]),
+      rootsForWorkspace: () => ["/Users/norman/Infras/Dolly"],
+    }),
+    {
+      agentId: "ag_side_1",
+      paseoWorkspaceId: "wks_dolly",
+      rawHref: "dolly/runtime/loop.py:127-128",
+      recognizedLink: true,
+    },
+  );
+
+  // Matching hostId also intercepts cleanly.
+  assert.deepEqual(
+    findInterceptableLink(sideLink, "inst-vps", {
+      hostId: "srv_vps",
+      workspaceIds: new Set(),
+      rootsForWorkspace: () => [],
+    }),
+    {
+      agentId: "ag_side_1",
+      paseoWorkspaceId: "wks_dolly",
+      rawHref: "dolly/runtime/loop.py:127-128",
+      recognizedLink: true,
+    },
+  );
+
+  // Remote system path inside Sidechat is skipped.
+  assert.equal(
+    findInterceptableLink(sideVpsLink, "inst-vps", {
+      hostId: "srv_vps",
+      workspaceIds: new Set(["wks_dolly"]),
+      rootsForWorkspace: () => ["/Users/norman/Infras/Dolly"],
+    }),
+    null,
+  );
+
+  // Another host installation (e.g. local Mac) MUST NOT intercept VPS Sidechat links.
+  assert.equal(
+    findInterceptableLink(sideLink, "inst-mac", {
+      hostId: "local",
+      workspaceIds: new Set(["wks_mac_only"]),
+      rootsForWorkspace: () => [],
+    }),
+    null,
+  );
+
+  // Non-DevSpace Sidechat panel (no turn marker) is untouched.
+  const nonDsSideLink = makeMockEl("a", { href: "README.md" });
+  makeMockEl("div", { "data-sidechat-panel-scope": "sc-2" }, [nonDsSideLink]);
+  assert.equal(
+    findInterceptableLink(nonDsSideLink, "inst-vps", {
+      hostId: "srv_vps",
+      workspaceIds: new Set(["wks_dolly"]),
+    }),
+    null,
   );
 });

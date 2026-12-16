@@ -1,8 +1,8 @@
 import { Platform, type ViewStyle } from "react-native";
 import { codeAppearance, type CodeAppearance } from "../shared/appearance";
-import { findInterceptableLink, type InterceptedFileLink } from "./link-match";
+import { findInterceptableLink, type HostLinkScope, type InterceptedFileLink } from "./link-match";
 
-export { findInterceptableLink, type InterceptedFileLink };
+export { findInterceptableLink, type HostLinkScope, type InterceptedFileLink };
 
 // Paseo 0.15.x exposes only colors through PluginTheme. Keep its read-only web
 // appearance-storage adapter isolated here until the public SDK exposes typography.
@@ -151,18 +151,39 @@ export function chatLinkAnchorProps(info: {
     : {};
 }
 
+/** Tag a rendered TurnFiles chip strip so external panels (e.g. Sidechat) expose their host/agent/workspace scope on web. */
+export function turnFilesScopeProps(info: {
+  hostId: string;
+  agentId: string;
+  paseoWorkspaceId?: string | null;
+}): Record<string, unknown> {
+  return Platform.OS === "web"
+    ? {
+        dataSet: {
+          devspaceTurnHost: info.hostId,
+          devspaceTurnAgent: info.agentId,
+          ...(info.paseoWorkspaceId ? { devspaceTurnWorkspace: info.paseoWorkspaceId } : {}),
+        },
+      }
+    : {};
+}
+
 /**
  * Capture-phase click listener for desktop/web that intercepts file links strictly inside
- * this installation's DevSpace chat transcripts and open DevSpace file Markdown previews.
+ * this installation's DevSpace chat transcripts, DevSpace Sidechat panels, and open DevSpace file Markdown previews.
  */
-export function watchChatFileLinks(instId: string, onOpen: (link: InterceptedFileLink) => void): () => void {
+export function watchChatFileLinks(
+  instId: string,
+  onOpen: (link: InterceptedFileLink) => void,
+  getHostScope?: () => HostLinkScope,
+): () => void {
   if (Platform.OS !== "web" || typeof window === "undefined") return () => {};
   const handleClick = (event: DismissEvent) => {
     if (event.button !== undefined && event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed) return;
-    const matched = findInterceptableLink(event.target, instId);
+    const matched = findInterceptableLink(event.target, instId, getHostScope?.());
     if (!matched) return;
     event.preventDefault?.();
     event.stopPropagation?.();

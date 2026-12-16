@@ -43,8 +43,10 @@ export type FileStatEntry = z.infer<typeof fileStatEntrySchema>;
 export const fileStatResultSchema = z.object({ entries: z.array(fileStatEntrySchema) });
 export type FileStatResult = z.infer<typeof fileStatResultSchema>;
 
+export const DEVSPACE_FILE_PANEL_ID = "paseo-devspace-sidecar/devspace-file";
+
 export const fileResolveInputSchema = z.object({
-  agentId: z.string().min(1).max(200),
+  agentId: z.string().max(200).optional(),
   rawTarget: z.string().min(1).max(4096),
   decodeHref: z.boolean().optional(),
   baseWorkspaceId: workspaceId.optional(),
@@ -82,10 +84,14 @@ export const turnFileItemSchema = z.object({
   lineEnd: z.number().int().positive().optional(),
 });
 export type TurnFileItem = z.infer<typeof turnFileItemSchema>;
-export const turnFilesTimelineSchema = z.object({ files: z.array(turnFileItemSchema).min(1).max(12) });
+export const turnFilesTimelineSchema = z.object({
+  files: z.array(turnFileItemSchema).min(1).max(12),
+  paseoWorkspaceId: z.string().min(1).max(200).optional(),
+});
 export type TurnFilesTimeline = z.infer<typeof turnFilesTimelineSchema>;
 
 export const devspaceFileParamsSchema = z.object({
+  agentId: z.string().min(1).max(200).optional(),
   workspaceId,
   workspaceName: z.string().max(256).optional(),
   path: relativePath,

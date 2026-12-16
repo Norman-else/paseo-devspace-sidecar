@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
-import { useAgent, useWorkspaceLayout, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
+import { useAgent, useWorkspaceLayout, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import type { Workspace } from "../shared/diff";
-import type { devspaceFileParamsSchema } from "../shared/files";
+import { DEVSPACE_FILE_PANEL_ID, type devspaceFileParamsSchema } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import { FileViewer } from "./file-viewer";
 import { dirPanelRootName, dirPanelTitle, nextDirNavOnParams } from "./file-viewer-state";
@@ -20,16 +20,19 @@ export function DevSpaceFilePanel({
   workspaceId,
   instId,
   registerToast,
-}: PluginAgentPanelProps<z.output<typeof devspaceFileParamsSchema>> & {
+  registerHostId,
+}: PluginWorkspacePanelProps<z.output<typeof devspaceFileParamsSchema>> & {
   instId: string;
   registerToast?: (toast: ToastApi) => () => void;
+  registerHostId?: (hostId: string) => void;
 }) {
   const { setTitle, setModified } = tab;
   const { t } = useMessages();
   const toast = useToast();
   useEffect(() => registerToast?.(toast), [registerToast, toast]);
+  useEffect(() => { registerHostId?.(host.id); }, [host.id, registerHostId]);
   const wide = !layout.compact;
-  const agentStatus = useAgent(params.agentId, (agent) => agent.status);
+  const agentStatus = useAgent(params.agentId ?? "", (agent) => agent.status);
   const agentBusy = agentStatus === "running" || agentStatus === "initializing";
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const isDir = params.kind === "dir";
@@ -78,7 +81,7 @@ export function DevSpaceFilePanel({
   );
 
   const markdownScope = useMemo(
-    () => ({ instId, agentId: params.agentId, paseoWorkspaceId: workspaceId }),
+    () => ({ instId, agentId: params.agentId ?? "", paseoWorkspaceId: workspaceId }),
     [instId, params.agentId, workspaceId],
   );
 
@@ -110,9 +113,9 @@ export function DevSpaceFilePanel({
           try {
             workspaceLayout.open(
               {
-                panelId: "devspace-file",
+                panelId: DEVSPACE_FILE_PANEL_ID,
                 params: {
-                  agentId: params.agentId,
+                  ...(params.agentId ? { agentId: params.agentId } : {}),
                   workspaceId: params.workspaceId,
                   ...(params.workspaceName ? { workspaceName: params.workspaceName } : {}),
                   path: filePath,
@@ -121,7 +124,8 @@ export function DevSpaceFilePanel({
               },
               { placement: { type: "beside" } },
             );
-          } catch {
+          } catch (error) {
+            console.error("[DevSpace Diff] Failed to open file tab from directory browser:", filePath, error);
             toast.error(t("fileResolveFailed", { path: filePath }));
           }
         }}
