@@ -4,7 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listDirectory, readWorkspaceFile, writeWorkspaceFile } from "../server/files.ts";
+import { DatabaseSync } from "node:sqlite";
+import { listDirectory, readWorkspaceFile, statWorkspaceFiles, writeWorkspaceFile } from "../server/files.ts";
+import { LocalDiff } from "../server/git.ts";
 import { chunkForUpload, FILE_EDIT_LIMIT } from "../shared/files.ts";
 
 async function repo() {
@@ -87,4 +89,84 @@ test("upload chunks stay under the byte limit and never split surrogate pairs", 
   assert.equal(chunks.join(""), text);
   for (const chunk of chunks) { assert.ok(new TextEncoder().encode(JSON.stringify(chunk)).length <= 64); assert.doesNotMatch(chunk, /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/); }
   assert.deepEqual(chunkForUpload(""), [""], "an empty file is one empty chunk");
+});
+
+test("statWorkspaceFiles classifies files and directories while marking missing, traversal, .git, and escaping symlinks as missing", async () => {
+  const root = await repo(), outside = await mkdtemp(join(tmpdir(), "sidecar-stat-out-"));
+  try {
+    await writeFile(join(outside, "secret.txt"), "nope");
+    await symlink(join(outside, "secret.txt"), join(root, "escape.txt"));
+    await symlink(join(root, "src", "a.ts"), join(root, "inside-link.ts"));
+    const result = await statWorkspaceFiles(root, [
+      "src/a.ts",
+      "src",
+      "",
+      "missing.md",
+      "../escape",
+      ".git/config",
+      "escape.txt",
+      "inside-link.ts",
+    ]);
+    assert.deepEqual(result.entries, [
+      { path: "src/a.ts", kind: "file" },
+      { path: "src", kind: "dir" },
+      { path: "", kind: "dir" },
+      { path: "missing.md", kind: "missing" },
+      { path: "../escape", kind: "missing" },
+      { path: ".git/config", kind: "missing" },
+      { path: "escape.txt", kind: "missing" },
+      { path: "inside-link.ts", kind: "file" },
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("LocalDiff allows file operations on non-Git and zero-commit registered DevSpace folders while keeping Git checks on snapshot", async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "sidecar-nongit-")));
+  try {
+    const plainDir = join(temp, "plain");
+    const zeroCommitDir = join(temp, "empty-git");
+    await mkdir(plainDir);
+    await writeFile(join(plainDir, "notes.md"), "# Hello\n");
+    await mkdir(zeroCommitDir);
+    execFileSync("git", ["init", "-q", zeroCommitDir]);
+    await writeFile(join(zeroCommitDir, "draft.md"), "# Draft\n");
+
+    const dbPath = join(temp, "devspace.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE workspace_sessions (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, source_root TEXT, mode TEXT NOT NULL,
+      base_sha TEXT, last_used_at TEXT NOT NULL, status TEXT NOT NULL
+    )`);
+    const insert = db.prepare("INSERT INTO workspace_sessions (id, root, source_root, mode, base_sha, last_used_at, status) VALUES (?, ?, NULL, 'direct', NULL, ?, 'active')");
+    insert.run("ws_plain", plainDir, "2026-12-16T00:00:00Z");
+    insert.run("ws_zero", zeroCommitDir, "2026-12-16T00:00:01Z");
+    db.close();
+
+    const diff = new LocalDiff(dbPath, join(temp, "reviews"));
+
+    const statRes = await diff.dispatch({ op: "files-stat", workspaceId: "ws_plain", paths: ["notes.md", "missing.md"] });
+    assert.deepEqual(statRes, { entries: [{ path: "notes.md", kind: "file" }, { path: "missing.md", kind: "missing" }] });
+
+    const listRes = await diff.dispatch({ op: "files-list", workspaceId: "ws_plain", path: "" }) as { entries: Array<{ name: string }> };
+    assert.deepEqual(listRes.entries.map((e) => e.name), ["notes.md"]);
+
+    const readRes = await diff.dispatch({ op: "files-read", workspaceId: "ws_zero", path: "draft.md" }) as { kind: string; content: string; hash: string };
+    assert.equal(readRes.kind, "text");
+    assert.equal(readRes.content, "# Draft\n");
+
+    const writeRes = await diff.dispatch({
+      op: "files-write", workspaceId: "ws_zero", path: "draft.md",
+      expectedHash: readRes.hash, force: false, uploadId: "upload1234", index: 0, total: 1, chunk: "# Updated\n",
+    }) as { status: string };
+    assert.equal(writeRes.status, "saved");
+    assert.equal(await readFile(join(zeroCommitDir, "draft.md"), "utf8"), "# Updated\n");
+
+    await assert.rejects(diff.dispatch({ op: "snapshot", workspaceId: "ws_plain", comparison: "uncommitted" }), /not a Git repository/);
+    await assert.rejects(diff.dispatch({ op: "snapshot", workspaceId: "ws_zero", comparison: "uncommitted" }), /no commits yet/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

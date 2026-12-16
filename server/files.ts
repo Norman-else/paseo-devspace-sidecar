@@ -4,7 +4,7 @@ import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/pro
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { isRelativeFile, isWithin } from "./paths";
-import { FILE_EDIT_LIMIT, type FileEntry, type FileRead, type FileWriteRequest, type FileWriteResult } from "../shared/files";
+import { FILE_EDIT_LIMIT, type FileEntry, type FileRead, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
 
 const exec = promisify(execFile);
 const LIST_LIMIT = 2000, UPLOAD_LIMIT = FILE_EDIT_LIMIT * 2, UPLOAD_TTL = 2 * 60 * 1000;
@@ -34,6 +34,21 @@ async function ignoredSet(root: string, paths: string[]) {
     const stdout = (error as { stdout?: string }).stdout ?? "";
     return new Set(stdout.split("\0").filter(Boolean));
   }
+}
+
+export async function statWorkspaceFiles(root: string, paths: readonly string[]): Promise<FileStatResult> {
+  const entries = await Promise.all(paths.map(async (raw) => {
+    try {
+      const clean = checkedPath(raw);
+      const target = await inside(root, clean);
+      const info = await stat(target);
+      const kind = info.isDirectory() ? "dir" : info.isFile() ? "file" : "missing";
+      return { path: clean, kind } as const;
+    } catch {
+      return { path: raw, kind: "missing" } as const;
+    }
+  }));
+  return { entries };
 }
 
 export async function listDirectory(root: string, requested: string): Promise<{ path: string; entries: FileEntry[]; truncated: boolean }> {
