@@ -107,3 +107,24 @@ export function watchSaveShortcut(save: () => void) {
   window.addEventListener("keydown", key, true);
   return () => window.removeEventListener("keydown", key, true);
 }
+
+/** Tag an open DevSpace file Markdown preview so relative links resolve inside that workspace. */
+export function filePanelScopeProps(scope: {
+  instId: string;
+  agentId: string;
+  paseoWorkspaceId: string;
+  workspaceId: string;
+  path: string;
+}): Record<string, unknown> {
+  return Platform.OS === "web"
+    ? {
+        dataSet: {
+          devspaceFilePanel: scope.instId,
+          devspaceFileAgent: scope.agentId,
+          devspaceFileWorkspace: scope.paseoWorkspaceId,
+          devspaceFileSourceWs: scope.workspaceId,
+          devspaceFilePath: scope.path,
+        },
+      }
+    : {};
+}
