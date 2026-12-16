@@ -7,6 +7,8 @@ import {
   isMarkdownPath,
   parseFileTarget,
 } from "../shared/file-links.ts";
+import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
+import type { Workspace } from "../shared/diff.ts";
 
 test("parseFileTarget parses relative, Mac/Windows absolute, file:// URLs, and line suffixes", () => {
   assert.deepEqual(parseFileTarget("docs/superpowers/specs/2026-12-16-dolly-runtime-design.md"), {
@@ -105,4 +107,357 @@ test("disambiguateFileLabels uses basenames unless duplicate basenames need pare
   assert.equal(isMarkdownPath("docs/plan.MD"), true);
   assert.equal(isMarkdownPath("README.mdx"), true);
   assert.equal(isMarkdownPath("src/app.ts"), false);
+});
+
+const wsDolly: Workspace = {
+  id: "ws_dolly",
+  root: "/Users/norman/PersonalRepos/Dolly",
+  sourceRoot: null,
+  mode: "direct",
+  baseSha: null,
+  branch: "main",
+  lastUsedAt: "2026-12-16T10:00:00Z",
+};
+const wsOther: Workspace = {
+  id: "ws_other",
+  root: "/Users/norman/PersonalRepos/Sidecar",
+  sourceRoot: null,
+  mode: "direct",
+  baseSha: null,
+  branch: "main",
+  lastUsedAt: "2026-12-16T09:00:00Z",
+};
+
+function makeFakePaseo(options: {
+  entries: Array<{ item: Record<string, unknown>; turnId?: string }>;
+  cwd?: string;
+  appended?: Array<Record<string, unknown>>;
+}) {
+  const appended = options.appended ?? [];
+  return {
+    agents: {
+      ref: (_agentId: string) => ({
+        refresh: async () => ({ agent: { id: _agentId, cwd: options.cwd ?? "/home/ubuntu/work" } }),
+        timeline: {
+          refetch: async () => ({ error: null, agent: { id: _agentId, cwd: options.cwd ?? "/home/ubuntu/work" }, entries: options.entries }),
+          append: async (item: Record<string, unknown>) => { appended.push(item); return { seq: appended.length, epoch: "e1" }; },
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof resolveFileTarget>[0]["paseo"];
+}
+
+test("resolveFileTarget resolves relative paths and repo-prefixed paths against ranked session workspaces", async () => {
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+    ],
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly, wsOther];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: p === "docs/superpowers/specs/dolly.md" ? "file" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const direct = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "docs/superpowers/specs/dolly.md:12-20",
+    mode: "remote",
+    request,
+    paseo,
+  });
+  assert.deepEqual(direct, {
+    status: "found",
+    workspaceId: "ws_dolly",
+    workspaceRoot: wsDolly.root,
+    workspaceName: "Dolly",
+    path: "docs/superpowers/specs/dolly.md",
+    kind: "file",
+    lineStart: 12,
+    lineEnd: 20,
+  });
+
+  const prefixed = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "Dolly/docs/superpowers/specs/dolly.md#L5",
+    mode: "remote",
+    request,
+    paseo,
+  });
+  assert.deepEqual(prefixed, {
+    status: "found",
+    workspaceId: "ws_dolly",
+    workspaceRoot: wsDolly.root,
+    workspaceName: "Dolly",
+    path: "docs/superpowers/specs/dolly.md",
+    kind: "file",
+    lineStart: 5,
+  });
+});
+
+test("resolveFileTarget resolves Mac absolute paths in any active registered DevSpace workspace and rejects unregistered paths", async () => {
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+    ],
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly, wsOther];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: input.workspaceId === "ws_other" && p === "README.md" ? "file" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const otherRepo = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "/Users/norman/PersonalRepos/Sidecar/README.md:3",
+    mode: "remote",
+    request,
+    paseo,
+  });
+  assert.deepEqual(otherRepo, {
+    status: "found",
+    workspaceId: "ws_other",
+    workspaceRoot: wsOther.root,
+    workspaceName: "Sidecar",
+    path: "README.md",
+    kind: "file",
+    lineStart: 3,
+  });
+
+  const outside = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "/Users/norman/.claude/plans/secret.md",
+    mode: "remote",
+    request,
+    paseo,
+  });
+  assert.deepEqual(outside, { status: "outside_workspace" });
+});
+
+test("resolveFileTarget resolves baseWorkspaceId relative links without escaping or falling back to VPS", async () => {
+  let statLocalCalls = 0;
+  const paseo = makeFakePaseo({ entries: [] });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: (p === "docs/specs/sibling.md" || p === "docs/other.md") ? "file" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const sibling = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "./sibling.md",
+    decodeHref: true,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => { statLocalCalls++; return "file"; },
+  });
+  assert.equal(sibling.status, "found");
+  if (sibling.status === "found") assert.equal(sibling.path, "docs/specs/sibling.md");
+
+  const parent = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "../other.md",
+    decodeHref: true,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => { statLocalCalls++; return "file"; },
+  });
+  assert.equal(parent.status, "found");
+  if (parent.status === "found") assert.equal(parent.path, "docs/other.md");
+
+  const escape = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "../../../../etc/passwd",
+    decodeHref: true,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => { statLocalCalls++; return "file"; },
+  });
+  assert.deepEqual(escape, { status: "outside_workspace" });
+
+  const broken = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "./does-not-exist.md",
+    decodeHref: true,
+    baseWorkspaceId: "ws_dolly",
+    basePath: "docs/specs/main.md",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => { statLocalCalls++; return "file"; },
+  });
+  assert.deepEqual(broken, { status: "not_found" });
+  assert.equal(statLocalCalls, 0);
+});
+
+test("resolveFileTarget verifies VPS file existence before returning vps_file on chat fallback", async () => {
+  const paseo = makeFakePaseo({
+    cwd: "/home/ubuntu/vps-app",
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+    ],
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") return { entries: input.paths.map((path) => ({ path, kind: "missing" })) };
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const realVps = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "scripts/vps-only.sh:10",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async (p) => (p === "/home/ubuntu/vps-app/scripts/vps-only.sh" ? "file" : "missing"),
+  });
+  assert.deepEqual(realVps, { status: "vps_file", path: "/home/ubuntu/vps-app/scripts/vps-only.sh", lineStart: 10 });
+
+  const typo = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "docs/typo-nonexistent.md",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(typo, { status: "not_found" });
+});
+
+test("resolveFileTarget falls back to files-read and publishTurnFiles skips cleanly when project-host sidecar lacks files-stat", async () => {
+  const appended: Array<Record<string, unknown>> = [];
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+      { item: { type: "user_message", text: "check" } },
+      { item: { type: "assistant_message", text: "See `docs/spec.md`." }, turnId: "t1" },
+    ],
+    appended,
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") throw new Error("Invalid sidecar request.");
+    if (input.op === "files-read" && input.path === "docs/spec.md") {
+      return { path: "docs/spec.md", size: 10, mtimeMs: 1, kind: "text", hash: "abc", content: "hi", eol: "lf" };
+    }
+    throw new Error("ENOENT");
+  };
+
+  const resolved = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "docs/spec.md",
+    mode: "remote",
+    request,
+    paseo,
+  });
+  assert.equal(resolved.status, "found");
+  if (resolved.status === "found") assert.equal(resolved.path, "docs/spec.md");
+
+  const count = await publishTurnFiles({ agentId: "ag_1", turnId: "t1", request, paseo });
+  assert.equal(count, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("publishTurnFiles extracts current turn files, verifies via files-stat, deduplicates, caps at 12, and appends timeline item", async () => {
+  const appended: Array<Record<string, unknown>> = [];
+  const manyFiles = Array.from({ length: 15 }, (_, i) => `\`src/f${i + 1}.ts\``).join(", ");
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } }, turnId: "t0" },
+      { item: { type: "assistant_message", text: "Old turn mentioned `docs/old.md`" }, turnId: "t0" },
+      { item: { type: "user_message", text: "new turn" }, turnId: "t1" },
+      { item: { type: "assistant_message", text: `Updated ${manyFiles}, duplicate \`src/f1.ts:9\`, dir \`src\`, missing \`src/nope.ts\`.` }, turnId: "t1" },
+    ],
+    appended,
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => {
+          if (p === "src") return { path: p, kind: "dir" };
+          if (/^src\/f\d+\.ts$/.test(p) || p === "docs/old.md") return { path: p, kind: "file" };
+          return { path: p, kind: "missing" };
+        }),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const count = await publishTurnFiles({ agentId: "ag_1", turnId: "t1", request, paseo });
+  assert.equal(count, 12);
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].type, "plugin");
+  assert.equal(appended[0].id, "devspace-files:t1");
+  assert.equal(appended[0].kind, "devspace-files");
+  assert.equal(appended[0].version, 1);
+  const files = (appended[0].data as { files: Array<{ workspaceId: string; path: string }> }).files;
+  assert.equal(files.length, 12);
+  assert.equal(files[0].path, "src/f1.ts");
+  assert.equal(files.some((f) => f.path === "docs/old.md" || f.path === "src" || f.path === "src/nope.ts"), false);
+
+  // Non-DevSpace session is skipped with zero bridge calls.
+  let bridgeCalled = false;
+  const nonDsPaseo = makeFakePaseo({
+    entries: [
+      { item: { type: "user_message", text: "hi" } },
+      { item: { type: "assistant_message", text: "See `docs/spec.md`" } },
+    ],
+  });
+  const skipped = await publishTurnFiles({
+    agentId: "ag_2",
+    turnId: "t2",
+    request: async () => { bridgeCalled = true; return []; },
+    paseo: nonDsPaseo,
+  });
+  assert.equal(skipped, 0);
+  assert.equal(bridgeCalled, false);
+
+  // Fallback slicing after last user_message when turnId is null.
+  const appendedNullTurn: Array<Record<string, unknown>> = [];
+  const noTurnIdPaseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+      { item: { type: "assistant_message", text: "Earlier `docs/old.md`" } },
+      { item: { type: "user_message", text: "now" } },
+      { item: { type: "assistant_message", text: "Now `src/f1.ts:4`" } },
+    ],
+    appended: appendedNullTurn,
+  });
+  const countFallback = await publishTurnFiles({ agentId: "ag_3", turnId: null, request, paseo: noTurnIdPaseo });
+  assert.equal(countFallback, 1);
+  assert.match(String(appendedNullTurn[0].id), /^devspace-files:[0-9a-f]{16}$/);
+  assert.deepEqual((appendedNullTurn[0].data as { files: unknown[] }).files, [
+    { workspaceId: "ws_dolly", workspaceName: "Dolly", path: "src/f1.ts", lineStart: 4 },
+  ]);
 });
