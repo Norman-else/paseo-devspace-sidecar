@@ -502,10 +502,15 @@ type MockEl = {
 
 function matchesSelector(el: MockEl, selector: string): boolean {
   if (selector === "a[href]") return el.tag === "a" && Object.prototype.hasOwnProperty.call(el.attrs, "href");
-  const attrEq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(selector);
-  if (attrEq) return el.attrs[attrEq[1]] === attrEq[2];
-  const attrOnly = /^\[([^=\]]+)\]$/.exec(selector);
-  if (attrOnly) return Object.prototype.hasOwnProperty.call(el.attrs, attrOnly[1]);
+  const attrTokens = selector.match(/\[[^=\]]+(?:="[^"]*")?\]/g);
+  if (attrTokens && attrTokens.join("") === selector) {
+    return attrTokens.every((token) => {
+      const attrEq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(token);
+      if (attrEq) return el.attrs[attrEq[1]] === attrEq[2];
+      const attrOnly = /^\[([^=\]]+)\]$/.exec(token);
+      return attrOnly ? Object.prototype.hasOwnProperty.call(el.attrs, attrOnly[1]) : false;
+    });
+  }
   return false;
 }
 
@@ -982,4 +987,169 @@ test("findInterceptableLink supports workspace-scoped file panels without agentI
     }),
     null,
   );
+});
+
+test("findInterceptableLink intercepts beautiful-chat [role=link][data-bcpath] file links while ignoring non-link code spans", () => {
+  const bcLink = makeMockEl("span", {
+    role: "link",
+    "data-bcpath": "chat_sdk/web_search.py:408",
+  });
+  const bcTextNode = { nodeType: 3, parentElement: bcLink };
+  const bcNonLinkCode = makeMockEl("span", {
+    "data-bcpath": "chat_sdk/web_search.py:408",
+  });
+  const bcRemoteSystemLink = makeMockEl("span", {
+    role: "link",
+    "data-bcpath": "/etc/hosts",
+  });
+  const marker = makeMockEl("div", {
+    "data-devspace-chat-inst": "inst-vps",
+    "data-devspace-chat-agent": "ag_navi",
+    "data-devspace-chat-workspace": "wks_navi",
+    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Infras/Navi"]),
+  });
+  makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [
+    makeMockEl("div", {}, [bcLink, bcNonLinkCode, bcRemoteSystemLink]),
+    marker,
+  ]);
+
+  assert.deepEqual(findInterceptableLink(bcTextNode, "inst-vps"), {
+    agentId: "ag_navi",
+    paseoWorkspaceId: "wks_navi",
+    rawHref: "chat_sdk/web_search.py:408",
+    recognizedLink: true,
+  });
+  assert.equal(findInterceptableLink(bcNonLinkCode, "inst-vps"), null);
+  assert.equal(findInterceptableLink(bcRemoteSystemLink, "inst-vps"), null);
+  assert.equal(findInterceptableLink(bcLink, "inst-other"), null);
+
+  // Also works inside Sidechat when beautiful-chat renders links there.
+  const bcSideLink = makeMockEl("span", {
+    role: "link",
+    "data-bcpath": "chat_sdk/rounds.py:381",
+  });
+  const turnMarker = makeMockEl("div", {
+    "data-devspace-turn-host": "srv_vps",
+    "data-devspace-turn-agent": "ag_side_navi",
+    "data-devspace-turn-workspace": "wks_navi",
+  });
+  makeMockEl("div", { "data-sidechat-panel-scope": "sc-bc" }, [bcSideLink, turnMarker]);
+  assert.deepEqual(
+    findInterceptableLink(bcSideLink, "inst-vps", {
+      hostId: "srv_vps",
+      workspaceIds: new Set(["wks_navi"]),
+      rootsForWorkspace: () => ["/Users/norman/Infras/Navi"],
+    }),
+    {
+      agentId: "ag_side_navi",
+      paseoWorkspaceId: "wks_navi",
+      rawHref: "chat_sdk/rounds.py:381",
+      recognizedLink: true,
+    },
+  );
+});
+
+test("resolveFileTarget resolves unambiguous bare filenames from session devspace-files or assistant messages", async () => {
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: (p === "chat_sdk/screen.py" || p === "src/index.ts" || p === "tests/index.ts") ? "file" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  // 1. Resolves bare `screen.py:263-306` via verified `devspace-files` entry.
+  const paseoWithTurnFiles = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+      {
+        item: {
+          type: "plugin",
+          kind: "devspace-files",
+          version: 1,
+          data: {
+            files: [{ workspaceId: "ws_dolly", workspaceName: "Dolly", path: "chat_sdk/screen.py", lineStart: 333, lineEnd: 350 }],
+          },
+        },
+      },
+    ],
+  });
+  const resolvedFromChip = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "screen.py:263-306",
+    mode: "remote",
+    request,
+    paseo: paseoWithTurnFiles,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(resolvedFromChip, {
+    status: "found",
+    workspaceId: "ws_dolly",
+    workspaceRoot: wsDolly.root,
+    workspaceName: "Dolly",
+    path: "chat_sdk/screen.py",
+    kind: "file",
+    lineStart: 263,
+    lineEnd: 306,
+  });
+
+  // 2. Resolves bare `screen.py:105-112` from recent assistant message even before devspace-files is appended.
+  const paseoStreaming = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+      { item: { type: "assistant_message", text: "See `chat_sdk/screen.py:333-350` and later (`screen.py:105-112`)." } },
+    ],
+  });
+  const resolvedFromText = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "screen.py:105-112",
+    mode: "remote",
+    request,
+    paseo: paseoStreaming,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(resolvedFromText, {
+    status: "found",
+    workspaceId: "ws_dolly",
+    workspaceRoot: wsDolly.root,
+    workspaceName: "Dolly",
+    path: "chat_sdk/screen.py",
+    kind: "file",
+    lineStart: 105,
+    lineEnd: 112,
+  });
+
+  // 3. Refuses ambiguous bare filename when the newest matching turn mentions two files with the same basename.
+  const paseoAmbiguous = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+      {
+        item: {
+          type: "plugin",
+          kind: "devspace-files",
+          version: 1,
+          data: {
+            files: [
+              { workspaceId: "ws_dolly", workspaceName: "Dolly", path: "src/index.ts" },
+              { workspaceId: "ws_dolly", workspaceName: "Dolly", path: "tests/index.ts" },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  const ambiguous = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "index.ts:10",
+    mode: "remote",
+    request,
+    paseo: paseoAmbiguous,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(ambiguous, { status: "not_found" });
 });

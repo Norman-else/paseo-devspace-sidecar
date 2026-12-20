@@ -90,7 +90,7 @@ export function installSelectionCursor(foreground: string, surface: string) {
 }
 
 
-type DismissEvent = { button?: number; key?: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: SelectionElement | null; preventDefault?(): void; stopPropagation?(): void };
+type DismissEvent = { button?: number; key?: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: SelectionElement | null; preventDefault?(): void; stopPropagation?(): void; stopImmediatePropagation?(): void };
 export function popoverScopeProps(scope: string) {
   return Platform.OS === "web" ? { dataSet: { devspacePopoverScope: scope } } : {};
 }
@@ -187,6 +187,7 @@ export function watchChatFileLinks(
     if (!matched) return;
     event.preventDefault?.();
     event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
     onOpen(matched);
   };
   window.addEventListener("click", handleClick, true);

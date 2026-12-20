@@ -178,6 +178,118 @@ async function statViaSidecar(
   return kinds;
 }
 
+function pathBasename(path: string): string {
+  const clean = normalizeSlashes(path);
+  return clean.slice(clean.lastIndexOf("/") + 1);
+}
+
+function basenameMatches(candidatePath: string, bareName: string, caseInsensitive: boolean): boolean {
+  const base = pathBasename(candidatePath);
+  return caseInsensitive ? base.toLowerCase() === bareName.toLowerCase() : base === bareName;
+}
+
+type TimelineLookupEntry = {
+  item?: {
+    type?: string;
+    kind?: string;
+    text?: string;
+    data?: {
+      files?: Array<{ workspaceId?: unknown; path?: unknown }>;
+    };
+  };
+};
+
+async function resolveBareFilenameFromTimeline(input: {
+  bareName: string;
+  timeline: unknown;
+  active: readonly Workspace[];
+  ranked: readonly Workspace[];
+  lines: { lineStart?: number; lineEnd?: number };
+  request: BridgeCaller;
+}): Promise<FileResolveResult | null> {
+  const entries = Array.isArray((input.timeline as { entries?: unknown } | null)?.entries)
+    ? (input.timeline as { entries: TimelineLookupEntry[] }).entries
+    : [];
+  if (!entries.length) return null;
+
+  const activeById = new Map(input.active.map((ws) => [ws.id, ws]));
+
+  // 1. Prefer verified `devspace-files` timeline items (newest turn first).
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i]?.item;
+    if (item?.type !== "plugin" || item.kind !== "devspace-files" || !Array.isArray(item.data?.files)) continue;
+    const matches = new Map<string, { workspace: Workspace; path: string }>();
+    for (const file of item.data.files) {
+      if (typeof file?.workspaceId !== "string" || typeof file?.path !== "string") continue;
+      const workspace = activeById.get(file.workspaceId);
+      if (!workspace) continue;
+      if (!basenameMatches(file.path, input.bareName, isWindowsPath(workspace.root))) continue;
+      const cleanPath = normalizeSlashes(file.path);
+      matches.set(`${workspace.id}\0${cleanPath}`, { workspace, path: cleanPath });
+    }
+    if (matches.size === 0) continue;
+    if (matches.size > 1) return null;
+    const [{ workspace, path }] = matches.values();
+    const kinds = await statViaSidecar(input.request, workspace.id, [path], true);
+    if (kinds === "unsupported") return null;
+    const kind = kinds.get(path);
+    if (kind === "file" || kind === "dir") {
+      return fileResolveResultSchema.parse({
+        status: "found",
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        workspaceName: workspaceDisplayName(workspace),
+        path,
+        kind,
+        ...input.lines,
+      });
+    }
+    return null;
+  }
+
+  // 2. Fallback to recent assistant messages (covers in-progress turns or turns exceeding the 12-chip cap).
+  const caseInsensitiveRanked = input.ranked.some((w) => isWindowsPath(w.root));
+  let scannedMessages = 0;
+  for (let i = entries.length - 1; i >= 0 && scannedMessages < 10; i--) {
+    const item = entries[i]?.item;
+    if (item?.type !== "assistant_message" || typeof item.text !== "string" || !item.text.trim()) continue;
+    scannedMessages += 1;
+    const mentioned = extractMentionedFileTargets(item.text, 48);
+    const candidatePaths = new Set<string>();
+    for (const target of mentioned) {
+      if (target.absolute || !target.path.includes("/")) continue;
+      if (basenameMatches(target.path, input.bareName, caseInsensitiveRanked)) {
+        candidatePaths.add(target.path);
+      }
+    }
+    if (candidatePaths.size === 0) continue;
+    if (candidatePaths.size > 1) return null;
+    const [matchedPath] = candidatePaths;
+    for (const workspace of input.ranked.slice(0, 4)) {
+      const candidates = relativeCandidatesForWorkspace(matchedPath, workspace);
+      const kinds = await statViaSidecar(input.request, workspace.id, candidates, true);
+      if (kinds === "unsupported") continue;
+      for (const candidate of candidates) {
+        const kind = kinds.get(candidate);
+        if (kind === "file" || kind === "dir") {
+          return fileResolveResultSchema.parse({
+            status: "found",
+            workspaceId: workspace.id,
+            workspaceRoot: workspace.root,
+            workspaceName: workspaceDisplayName(workspace),
+            path: candidate,
+            kind,
+            ...input.lines,
+          });
+        }
+      }
+    }
+    return null;
+  }
+
+  return null;
+}
+
 function lineFields(parsed: ParsedFileTarget): { lineStart?: number; lineEnd?: number } {
   const out: { lineStart?: number; lineEnd?: number } = {};
   if (parsed.lineStart !== undefined) out.lineStart = parsed.lineStart;
@@ -295,6 +407,19 @@ export async function resolveFileTarget(input: {
         });
       }
     }
+  }
+
+  // 3b. Bare filename fallback (e.g. `screen.py:263-306` after `chat_sdk/screen.py` was mentioned in this session)
+  if (!parsed.path.includes("/") && timeline) {
+    const fromTimeline = await resolveBareFilenameFromTimeline({
+      bareName: parsed.path,
+      timeline,
+      active,
+      ranked,
+      lines,
+      request: input.request,
+    });
+    if (fromTimeline) return fromTimeline;
   }
 
   // 4. Verified VPS fallback (remote mode, chat clicks only)

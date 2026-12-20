@@ -71,13 +71,19 @@ export function findInterceptableLink(
   const el = asElement(target);
   if (!el) return null;
 
-  const anchor = el.closest?.("a[href]") ?? null;
+  const anchor =
+    el.closest?.("a[href]") ??
+    el.closest?.('[role="link"][data-bcpath]') ??
+    null;
   if (!anchor) return null;
 
-  const rawHref = anchor.getAttribute?.("href")?.trim() ?? "";
+  const hrefAttr = anchor.getAttribute?.("href")?.trim() ?? "";
+  const bcPathAttr = hrefAttr ? "" : (readData(anchor, "data-bcpath", "bcpath")?.trim() ?? "");
+  const rawHref = hrefAttr || bcPathAttr;
   if (!rawHref) return null;
 
   const recognizedLink =
+    Boolean(bcPathAttr) ||
     readData(anchor, "data-paseo-markdown-recognized-link", "paseoMarkdownRecognizedLink") === "true";
 
   const parsed = parseFileTarget(rawHref, { decodeHref: !recognizedLink });
