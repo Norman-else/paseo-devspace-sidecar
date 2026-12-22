@@ -4,11 +4,11 @@ import { cleanupPreviewRpc, cleanupExecuteRpc, cleanupStatusRpc, cleanupReceiptR
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { gitStatusSchema } from "./shared/git-actions";
-import { fileListSchema, fileReadRpc, fileReadSchema, fileResolveResultSchema, fileResolveRpc, fileWriteResultSchema, fileWriteRpc, filesListRpc } from "./shared/files";
+import { fileListSchema, fileReadRpc, fileReadSchema, fileResolveResultSchema, fileResolveRpc, fileRevealResultSchema, fileRevealRpc, fileWriteResultSchema, fileWriteRpc, filesListRpc } from "./shared/files";
 import { publishTurnFiles, resolveFileTarget } from "./server/file-links";
 import { catalogRpc, gitStatusRpc, devspaceWorkspaceIds, fileRpc, fileResultSchema, pullRequestRpc, reviewRpc, reviewSchema, snapshotRpc, snapshotSchema, rankedWorkspaces, sessionWorkspaces, workspaceSchema, workspaceInspectionSchema, type BridgeRequest } from "./shared/diff";
 import { pullRequestResultSchema } from "./shared/pull-request";
-import { loadConfig, configDirectory } from "./server/config";
+import { loadConfig, configDirectory, resolveConfiguredExtraRoots } from "./server/config";
 import { join } from "node:path";
 import { startBridge } from "./server/bridge";
 import { LocalDiff } from "./server/git";
@@ -21,7 +21,11 @@ export default function contribute(server: PluginServerContext) {
       const sources = new RemoteSources([config, ...config.additionalSources], join(configDirectory, "cleanup-routes.json"));
       return { mode: config.mode, request: (input: BridgeRequest) => sources.request(input), close: () => {} };
     }
-    const local = new LocalDiff(config.databasePath, join(configDirectory, "reviews"), { cleanup: input => cleanupRequest(config, input) });
+    const local = new LocalDiff(config.databasePath, join(configDirectory, "reviews"), {
+      cleanup: input => cleanupRequest(config, input),
+      extraRoots: resolveConfiguredExtraRoots(config.extraRoots),
+      extraRootSalt: config.token,
+    });
     const bridge = await startBridge(config, local);
     return {
       mode: config.mode,
@@ -49,23 +53,27 @@ export default function contribute(server: PluginServerContext) {
     if (timeline.error) return { workspace: null, inferenceError: "Unable to read this session. Refresh and try again." };
     if (!devspaceWorkspaceIds(timeline).length) return { workspace: null };
     const workspaces = z.array(workspaceSchema).parse(await (await ready).request({ op: "catalog" }));
+    const extraRoots = workspaces
+      .filter((w) => w.readOnly && !w.missing)
+      .flatMap((w) => (w.sourceRoot ? [w.root, w.sourceRoot] : [w.root]));
     const candidates = sessionWorkspaces(timeline, workspaces);
     const ranked = rankedWorkspaces(timeline, workspaces, pinnedWorkspaceId);
-    if (!ranked.length) return { workspace: null, candidates, emptyReason: "missing" as const };
+    if (!ranked.length) return { workspace: null, candidates, extraRoots, emptyReason: "missing" as const };
     // A stale registration (folder deleted, not a Git root) must not hide the next usable workspace.
     let firstReason: z.infer<typeof workspaceInspectionSchema> | null = null;
     for (const candidate of ranked.slice(0, 4)) {
       const inspection = workspaceInspectionSchema.parse(await (await ready).request({ op: "inspect", workspaceId: candidate.id }));
-      if (inspection.status === "ready") return { workspace: inspection.workspace, candidates, pinned: candidate.id === pinnedWorkspaceId };
+      if (inspection.status === "ready") return { workspace: inspection.workspace, candidates, extraRoots, pinned: candidate.id === pinnedWorkspaceId };
       firstReason ??= inspection;
     }
-    return { workspace: null, candidates, pinned: false, emptyReason: firstReason?.status === "empty" ? firstReason.reason : "missing" as const };
+    return { workspace: null, candidates, extraRoots, pinned: false, emptyReason: firstReason?.status === "empty" ? firstReason.reason : "missing" as const };
   });
   server.handle(snapshotRpc, async (input) => snapshotSchema.parse(await (await ready).request({ op: "snapshot", ...input })));
   server.handle(fileRpc, async (input) => fileResultSchema.parse(await (await ready).request({ op: "file", ...input })));
   server.handle(reviewRpc, async (input) => reviewSchema.parse(await (await ready).request({ op: "review", ...input })));
   server.handle(filesListRpc, async (input) => fileListSchema.parse(await (await ready).request({ op: "files-list", ...input })));
   server.handle(fileReadRpc, async (input) => fileReadSchema.parse(await (await ready).request({ op: "files-read", ...input })));
+  server.handle(fileRevealRpc, async (input) => fileRevealResultSchema.parse(await (await ready).request({ op: "files-reveal", ...input })));
   server.handle(fileWriteRpc, async (input) => fileWriteResultSchema.parse(await (await ready).request({ op: "files-write", ...input })));
   server.handle(fileResolveRpc, async (input, { paseo }) => {
     const bridge = await ready;

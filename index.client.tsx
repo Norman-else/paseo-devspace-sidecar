@@ -131,9 +131,11 @@ export default function contribute(client: PluginClientContext) {
               params: {
                 ...(link.agentId ? { agentId: link.agentId } : {}),
                 workspaceId: resolved.workspaceId,
+                workspaceRoot: resolved.workspaceRoot,
                 ...(resolved.workspaceName ? { workspaceName: resolved.workspaceName } : {}),
                 path: resolved.path,
                 kind: resolved.kind,
+                ...(resolved.readOnly ? { readOnly: "1" } : {}),
                 ...(resolved.lineStart !== undefined ? { lineStart: resolved.lineStart } : {}),
                 ...(resolved.lineEnd !== undefined ? { lineEnd: resolved.lineEnd } : {}),
               },
@@ -210,9 +212,10 @@ export default function contribute(client: PluginClientContext) {
       const roots = [
         ...(context.workspace ? [context.workspace.root] : []),
         ...context.candidates.map((candidate) => candidate.root),
+        ...context.extraRoots,
       ];
       const hasDeskWorkspace = !!context.workspace;
-      const hasDevSpaceSession = hasDeskWorkspace || context.candidates.length > 0;
+      const hasDevSpaceSession = hasDeskWorkspace || context.candidates.length > 0 || context.extraRoots.length > 0;
       bindingStore.set(agentId, { hasDeskWorkspace, hasDevSpaceSession, roots });
       if (!hasDeskWorkspace) { pills.get(agentId)?.remove(); pills.delete(agentId); return; }
       if (!pills.has(agentId)) pills.set(agentId, client.addComposerPill({ id: "devspace-diff", agentId, workspaceId,

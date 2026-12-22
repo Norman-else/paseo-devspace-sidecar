@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   disambiguateFileLabels,
   extractMentionedFileTargets,
@@ -8,7 +12,11 @@ import {
   parseFileTarget,
 } from "../shared/file-links.ts";
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
-import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, turnFilesTimelineSchema } from "../shared/files.ts";
+import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, joinHostPath, turnFilesTimelineSchema } from "../shared/files.ts";
+import { sessionWorkspaces, type Workspace } from "../shared/diff.ts";
+import { resolveConfiguredExtraRoots } from "../server/config.ts";
+import { revealWorkspacePath } from "../server/files.ts";
+import { LocalDiff } from "../server/git.ts";
 import { DevSpaceBindingStore } from "../client/binding-store.ts";
 import { findInterceptableLink } from "../client/link-match.ts";
 import {
@@ -18,7 +26,6 @@ import {
   nextDirNavOnParams,
   resolveCodeScrollIndex,
 } from "../client/file-viewer-state.ts";
-import type { Workspace } from "../shared/diff.ts";
 
 test("parseFileTarget parses relative, Mac/Windows absolute, file:// URLs, and line suffixes", () => {
   assert.deepEqual(parseFileTarget("docs/superpowers/specs/2026-12-16-dolly-runtime-design.md"), {
@@ -484,7 +491,7 @@ test("publishTurnFiles extracts current turn files, verifies via files-stat, ded
   assert.equal(countFallback, 1);
   assert.match(String(appendedNullTurn[0].id), /^devspace-files:[0-9a-f]{16}$/);
   assert.deepEqual((appendedNullTurn[0].data as { files: unknown[] }).files, [
-    { workspaceId: "ws_dolly", workspaceName: "Dolly", path: "src/f1.ts", lineStart: 4 },
+    { workspaceId: "ws_dolly", workspaceRoot: wsDolly.root, workspaceName: "Dolly", path: "src/f1.ts", lineStart: 4 },
   ]);
 });
 
@@ -1152,4 +1159,224 @@ test("resolveFileTarget resolves unambiguous bare filenames from session devspac
     statLocal: async () => "missing",
   });
   assert.deepEqual(ambiguous, { status: "not_found" });
+});
+
+test("resolveConfiguredExtraRoots and joinHostPath normalize paths and reject filesystem roots", () => {
+  assert.deepEqual(resolveConfiguredExtraRoots(undefined, { platform: "darwin", home: "/Users/norman" }), ["/tmp"]);
+  assert.deepEqual(resolveConfiguredExtraRoots(undefined, { platform: "win32", home: "C:\\Users\\norman" }), []);
+  assert.deepEqual(resolveConfiguredExtraRoots([], { platform: "darwin", home: "/Users/norman" }), []);
+  assert.deepEqual(
+    resolveConfiguredExtraRoots(["/tmp/", "~/Downloads/", "/", "C:/", "relative/dir", "/tmp"], {
+      platform: "darwin",
+      home: "/Users/norman",
+    }),
+    ["/tmp", join("/Users/norman", "Downloads")],
+  );
+  assert.equal(joinHostPath("/tmp", "dolly-rum/out"), "/tmp/dolly-rum/out");
+  assert.equal(joinHostPath("/tmp/", ""), "/tmp");
+  assert.equal(joinHostPath("C:\\Users\\norman\\Repo\\", "src/app.ts"), "C:\\Users\\norman\\Repo\\src\\app.ts");
+});
+
+test("LocalDiff extraRoots allow read-only stat/list/read while blocking writes and never hijacking sessionWorkspaces", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "sidecar-extra-roots-"));
+  try {
+    const dbPath = join(sandbox, "devspace.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE workspace_sessions (id TEXT, root TEXT, source_root TEXT, mode TEXT, base_sha TEXT, last_used_at TEXT, status TEXT)");
+    db.close();
+
+    const extraDir = join(sandbox, "tmp-out");
+    await mkdir(join(extraDir, "dolly-rum", "out"), { recursive: true });
+    await writeFile(join(extraDir, "dolly-rum", "out", "search_terms.csv"), "term,count\napple,3\n", "utf8");
+
+    const local = new LocalDiff(dbPath, join(sandbox, "reviews"), {
+      extraRoots: [extraDir],
+      extraRootSalt: "host-a",
+    });
+    const catalog = await local.catalog();
+    assert.equal(catalog.length, 1);
+    const extraWs = catalog[0];
+    assert.match(extraWs.id, /^ws_ro_[0-9a-f]{12}$/);
+    assert.equal(extraWs.readOnly, true);
+    assert.equal(extraWs.mode, "readonly");
+
+    // Different host salt yields a distinct workspace ID so RemoteSources never hits a multi-host conflict.
+    const otherHost = new LocalDiff(dbPath, join(sandbox, "reviews"), {
+      extraRoots: [extraDir],
+      extraRootSalt: "host-b",
+    });
+    const otherCatalog = await otherHost.catalog();
+    assert.notEqual(otherCatalog[0].id, extraWs.id);
+
+    // `cd <extraDir>` in a DevSpace command must NOT hijack Git workspace binding.
+    const timeline = {
+      entries: [
+        { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly", command: `cd ${extraDir} && ls` } } } },
+      ],
+    };
+    const used = sessionWorkspaces(timeline, [wsDolly, extraWs]);
+    assert.deepEqual(used.map((w) => w.id), ["ws_dolly"]);
+
+    // List and read succeed and include absolutePath + readOnly.
+    const listed = await local.dispatch({ op: "files-list", workspaceId: extraWs.id, path: "dolly-rum/out" }) as {
+      entries: Array<{ name: string }>;
+      absolutePath?: string;
+      readOnly?: boolean;
+    };
+    assert.deepEqual(listed.entries.map((e) => e.name), ["search_terms.csv"]);
+    assert.equal(listed.readOnly, true);
+    assert.equal(listed.absolutePath, joinHostPath(extraWs.root, "dolly-rum/out"));
+
+    const read = await local.dispatch({ op: "files-read", workspaceId: extraWs.id, path: "dolly-rum/out/search_terms.csv" }) as {
+      kind: string;
+      content: string;
+      absolutePath?: string;
+      readOnly?: boolean;
+    };
+    assert.equal(read.kind, "text");
+    assert.match(read.content, /apple,3/);
+    assert.equal(read.readOnly, true);
+    assert.equal(read.absolutePath, joinHostPath(extraWs.root, "dolly-rum/out/search_terms.csv"));
+
+    // Writing into a read-only extra root is strictly blocked.
+    await assert.rejects(
+      () => local.dispatch({
+        op: "files-write",
+        workspaceId: extraWs.id,
+        path: "dolly-rum/out/search_terms.csv",
+        expectedHash: null,
+        force: true,
+        uploadId: "upload_1234",
+        index: 0,
+        total: 1,
+        chunk: "hacked",
+      }),
+      /This folder is read-only/,
+    );
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("revealWorkspacePath reveals directories and files safely without executing files or .app bundles", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "sidecar-reveal-"));
+  try {
+    await mkdir(join(sandbox, "out", "Fake.app"), { recursive: true });
+    await writeFile(join(sandbox, "out", "report.csv"), "a,b\n", "utf8");
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const launcher = async (file: string, args: string[]) => { calls.push({ file, args }); };
+
+    const dirRes = await revealWorkspacePath(sandbox, "out", { displayRoot: "/tmp", platform: "darwin", launcher });
+    assert.equal(dirRes.revealed, true);
+    assert.equal(dirRes.absolutePath, "/tmp/out");
+    assert.equal(calls[0].file, "open");
+    assert.equal(calls[0].args.length, 1);
+
+    const fileRes = await revealWorkspacePath(sandbox, "out/report.csv", { displayRoot: "/tmp", platform: "darwin", launcher });
+    assert.equal(fileRes.absolutePath, "/tmp/out/report.csv");
+    assert.equal(calls[1].file, "open");
+    assert.equal(calls[1].args[0], "-R");
+
+    await revealWorkspacePath(sandbox, "out/Fake.app", { displayRoot: "/tmp", platform: "darwin", launcher });
+    assert.equal(calls[2].file, "open");
+    assert.equal(calls[2].args[0], "-R");
+
+    await revealWorkspacePath(sandbox, "out/report.csv", { displayRoot: "C:\\temp", platform: "win32", launcher });
+    assert.equal(calls[3].file, "explorer.exe");
+    assert.match(calls[3].args[0], /^\/select,/);
+
+    await assert.rejects(() => revealWorkspacePath(sandbox, "../outside", { platform: "darwin", launcher }), /outside the workspace/);
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("resolveFileTarget opens Mac /tmp and /private/tmp directories via read-only extra root while falling back to VPS /tmp when missing on Mac", async () => {
+  const wsTmp: Workspace = {
+    id: "ws_ro_tmp123456789",
+    root: "/tmp",
+    sourceRoot: "/private/tmp",
+    mode: "readonly",
+    baseSha: null,
+    branch: null,
+    lastUsedAt: "",
+    readOnly: true,
+  };
+  const paseo = makeFakePaseo({
+    entries: [
+      { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+    ],
+  });
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "catalog") return [wsDolly, wsTmp];
+    if (input.op === "files-stat") {
+      return {
+        entries: input.paths.map((p) => ({
+          path: p,
+          kind: input.workspaceId === wsTmp.id && p === "dolly-rum/out" ? "dir" : "missing",
+        })),
+      };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+
+  const macTmpDir = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "/tmp/dolly-rum/out/",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(macTmpDir, {
+    status: "found",
+    workspaceId: wsTmp.id,
+    workspaceRoot: "/tmp",
+    workspaceName: "tmp",
+    path: "dolly-rum/out",
+    kind: "dir",
+    readOnly: true,
+  });
+
+  const macPrivateTmpDir = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "/private/tmp/dolly-rum/out",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => "missing",
+  });
+  assert.equal(macPrivateTmpDir.status, "found");
+  if (macPrivateTmpDir.status === "found") {
+    assert.equal(macPrivateTmpDir.workspaceRoot, "/tmp");
+    assert.equal(macPrivateTmpDir.path, "dolly-rum/out");
+    assert.equal(macPrivateTmpDir.readOnly, true);
+  }
+
+  // If a /tmp file does not exist on Mac, remote mode still falls back to VPS local /tmp.
+  const vpsTmpFile = await resolveFileTarget({
+    agentId: "ag_1",
+    rawTarget: "/tmp/vps-only.log:12",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async (p) => (p === "/tmp/vps-only.log" ? "file" : "missing"),
+  });
+  assert.deepEqual(vpsTmpFile, { status: "vps_file", path: "/tmp/vps-only.log", lineStart: 12 });
+
+  // Client-side link interception allows /tmp when /tmp is in the session roots and skips it otherwise.
+  const tmpAnchor = makeMockEl("a", { href: "/tmp/dolly-rum/out/" });
+  const markerWithTmp = makeMockEl("div", {
+    "data-devspace-chat-inst": "inst-a",
+    "data-devspace-chat-agent": "ag_1",
+    "data-devspace-chat-workspace": "pws_1",
+    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Dolly", "/tmp", "/private/tmp"]),
+  });
+  makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [tmpAnchor, markerWithTmp]);
+  assert.deepEqual(findInterceptableLink(tmpAnchor, "inst-a"), {
+    agentId: "ag_1",
+    paseoWorkspaceId: "pws_1",
+    rawHref: "/tmp/dolly-rum/out/",
+    recognizedLink: false,
+  });
 });

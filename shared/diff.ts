@@ -17,6 +17,8 @@ export const workspaceSchema = z.object({
   worktree: z.boolean().optional(),
   // The registration is still active in DevSpace but its folder was removed (for example `git worktree remove`).
   missing: z.boolean().optional(),
+  // True for user-configured read-only host roots (e.g. `/tmp`) outside DevSpace Git workspaces.
+  readOnly: z.boolean().optional(),
 });
 export type Workspace = z.infer<typeof workspaceSchema>;
 export const workspaceEmptyReason = z.enum(["not_git", "missing", "no_commits", "not_root"]);
@@ -54,7 +56,7 @@ export const reviewSchema = z.object({ snapshot: snapshotSchema, files: z.array(
 export type Review = z.infer<typeof reviewSchema>;
 export const catalogRpc = defineRpc({
   name: "diff.catalog", input: z.object({ agentId: z.string().min(1), pinnedWorkspaceId: workspaceId.optional() }),
-  output: z.object({ workspace: workspaceSchema.nullable(), candidates: z.array(workspaceSchema).default([]), pinned: z.boolean().default(false), emptyReason: workspaceEmptyReason.optional(), inferenceError: z.string().optional(), cleanup: cleanupResultSchema.optional() }),
+  output: z.object({ workspace: workspaceSchema.nullable(), candidates: z.array(workspaceSchema).default([]), extraRoots: z.array(z.string()).default([]), pinned: z.boolean().default(false), emptyReason: workspaceEmptyReason.optional(), inferenceError: z.string().optional(), cleanup: cleanupResultSchema.optional() }),
 });
 export const snapshotRpc = defineRpc({
   name: "diff.snapshot", input: z.object({ workspaceId, comparison, ...reviewOptions }), output: snapshotSchema,
@@ -84,6 +86,7 @@ export const bridgeRequest = z.discriminatedUnion("op", [
   z.object({ op: z.literal("files-stat"), workspaceId, paths: z.array(z.string().max(4096)).min(1).max(32) }),
   z.object({ op: z.literal("files-list"), workspaceId, path: z.string().max(4096) }),
   z.object({ op: z.literal("files-read"), workspaceId, path: z.string().max(4096) }),
+  z.object({ op: z.literal("files-reveal"), workspaceId, path: z.string().max(4096) }),
   fileWriteRequestSchema.extend({ op: z.literal("files-write"), workspaceId }),
   z.object({ op: z.literal("file"), workspaceId, comparison, path: z.string().min(1), ...reviewOptions }),
   mergeOptionsRpc.input.extend({ op: z.literal("merge-options") }),
@@ -166,7 +169,7 @@ const within = (root: string, path: string) => { const base = root.replace(/[\\/
 function workspaceForPath(path: string, workspaces: Workspace[]) {
   let best: Workspace | undefined;
   for (const workspace of workspaces) {
-    if (workspace.missing || !within(workspace.root, path)) continue;
+    if (workspace.missing || workspace.readOnly || !within(workspace.root, path)) continue;
     if (!best || workspace.root.length > best.root.length || workspace.root.length === best.root.length && workspace.lastUsedAt > best.lastUsedAt) best = workspace;
   }
   return best;

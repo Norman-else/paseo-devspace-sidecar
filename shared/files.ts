@@ -14,13 +14,27 @@ const relativePath = z.string().max(4096);
 
 export const fileEntrySchema = z.object({ name: z.string(), path: z.string(), type: z.enum(["dir", "file", "symlink"]), ignored: z.boolean() });
 export type FileEntry = z.infer<typeof fileEntrySchema>;
-export const fileListSchema = z.object({ path: z.string(), entries: z.array(fileEntrySchema), truncated: z.boolean() });
+export const fileListSchema = z.object({
+  path: z.string(),
+  entries: z.array(fileEntrySchema),
+  truncated: z.boolean(),
+  absolutePath: z.string().optional(),
+  readOnly: z.boolean().optional(),
+});
 
 export const fileReadSchema = z.object({
   path: z.string(), size: z.number(), mtimeMs: z.number(),
   kind: z.enum(["text", "binary", "too_large"]), hash: z.string().nullable(), content: z.string().nullable(), eol: z.enum(["lf", "crlf"]),
+  absolutePath: z.string().optional(),
+  readOnly: z.boolean().optional(),
 });
 export type FileRead = z.infer<typeof fileReadSchema>;
+
+export const fileRevealResultSchema = z.object({
+  revealed: z.literal(true),
+  absolutePath: z.string(),
+});
+export type FileRevealResult = z.infer<typeof fileRevealResultSchema>;
 
 export const fileWriteRequestSchema = z.object({
   path: relativePath, expectedHash: z.string().nullable(), force: z.boolean().default(false),
@@ -37,6 +51,7 @@ export type FileWriteResult = z.infer<typeof fileWriteResultSchema>;
 export const filesListRpc = defineRpc({ name: "files.list", input: z.object({ workspaceId, path: relativePath }), output: fileListSchema });
 export const fileReadRpc = defineRpc({ name: "files.read", input: z.object({ workspaceId, path: relativePath }), output: fileReadSchema });
 export const fileWriteRpc = defineRpc({ name: "files.write", input: fileWriteRequestSchema.extend({ workspaceId }), output: fileWriteResultSchema });
+export const fileRevealRpc = defineRpc({ name: "files.reveal", input: z.object({ workspaceId, path: relativePath }), output: fileRevealResultSchema });
 
 export const fileStatEntrySchema = z.object({ path: z.string(), kind: z.enum(["file", "dir", "missing"]) });
 export type FileStatEntry = z.infer<typeof fileStatEntrySchema>;
@@ -61,6 +76,7 @@ export const fileResolveResultSchema = z.discriminatedUnion("status", [
     workspaceName: z.string(),
     path: z.string(),
     kind: z.enum(["file", "dir"]),
+    readOnly: z.boolean().optional(),
     lineStart: z.number().int().positive().optional(),
     lineEnd: z.number().int().positive().optional(),
   }),
@@ -78,8 +94,10 @@ export const fileResolveRpc = defineRpc({ name: "files.resolve", input: fileReso
 
 export const turnFileItemSchema = z.object({
   workspaceId,
+  workspaceRoot: z.string().max(4096).optional(),
   workspaceName: z.string(),
   path: z.string().min(1).max(4096),
+  readOnly: z.boolean().optional(),
   lineStart: z.number().int().positive().optional(),
   lineEnd: z.number().int().positive().optional(),
 });
@@ -93,13 +111,30 @@ export type TurnFilesTimeline = z.infer<typeof turnFilesTimelineSchema>;
 export const devspaceFileParamsSchema = z.object({
   agentId: z.string().min(1).max(200).optional(),
   workspaceId,
+  workspaceRoot: z.string().max(4096).optional(),
   workspaceName: z.string().max(256).optional(),
   path: relativePath,
   kind: z.enum(["file", "dir"]).optional(),
+  readOnly: z.enum(["1"]).optional(),
   lineStart: z.number().int().positive().optional(),
   lineEnd: z.number().int().positive().optional(),
 });
 export type DevSpaceFileParams = z.infer<typeof devspaceFileParamsSchema>;
+
+/** Join a project-host root with a workspace-relative path using the host's slash style. */
+export function joinHostPath(root: string, relPath?: string): string {
+  const trimmedRoot = root.trim();
+  const isWinBackslash = /^[A-Za-z]:\\/.test(trimmedRoot) || trimmedRoot.startsWith("\\\\");
+  const cleanRoot = trimmedRoot.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmedRoot)
+    ? trimmedRoot.replace(/[\\/]+$/, "")
+    : trimmedRoot;
+  const cleanRel = (relPath ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!cleanRel) return cleanRoot;
+  const sep = isWinBackslash ? "\\" : "/";
+  const tail = isWinBackslash ? cleanRel.replace(/\//g, "\\") : cleanRel;
+  if (cleanRoot === "/" || /^[A-Za-z]:[\\/]$/.test(cleanRoot)) return `${cleanRoot}${tail}`;
+  return `${cleanRoot}${sep}${tail}`;
+}
 
 /** Split text into pieces whose JSON-encoded UTF-8 size stays under the request limit. */
 export function chunkForUpload(text: string, maxBytes = FILE_CHUNK_BYTES): string[] {

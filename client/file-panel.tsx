@@ -36,6 +36,7 @@ export function DevSpaceFilePanel({
   const agentBusy = agentStatus === "running" || agentStatus === "initializing";
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const isDir = params.kind === "dir";
+  const isReadOnly = params.readOnly === "1";
 
   const dirtyRef = useRef(false);
   const handleDirtyChange = useCallback((dirty: boolean) => {
@@ -87,13 +88,14 @@ export function DevSpaceFilePanel({
 
   const dirWorkspace = useMemo<Workspace>(() => ({
     id: params.workspaceId,
-    root: dirPanelRootName(params.workspaceName, params.workspaceId),
+    root: params.workspaceRoot ?? dirPanelRootName(params.workspaceName, params.workspaceId),
     sourceRoot: null,
-    mode: "direct",
+    mode: isReadOnly ? "readonly" : "direct",
     baseSha: null,
     branch: null,
     lastUsedAt: "",
-  }), [params.workspaceId, params.workspaceName]);
+    ...(isReadOnly ? { readOnly: true } : {}),
+  }), [params.workspaceId, params.workspaceName, params.workspaceRoot, isReadOnly]);
 
   if (isDir) {
     return (
@@ -117,9 +119,11 @@ export function DevSpaceFilePanel({
                 params: {
                   ...(params.agentId ? { agentId: params.agentId } : {}),
                   workspaceId: params.workspaceId,
+                  ...(params.workspaceRoot ? { workspaceRoot: params.workspaceRoot } : {}),
                   ...(params.workspaceName ? { workspaceName: params.workspaceName } : {}),
                   path: filePath,
                   kind: "file",
+                  ...(isReadOnly ? { readOnly: "1" } : {}),
                 },
               },
               { placement: { type: "beside" } },
@@ -137,6 +141,8 @@ export function DevSpaceFilePanel({
     <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
       <FileViewer
         workspaceId={params.workspaceId}
+        workspaceRoot={params.workspaceRoot}
+        readOnly={isReadOnly}
         hostId={host.id}
         path={params.path}
         colors={theme.colors}

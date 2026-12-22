@@ -4,7 +4,7 @@ import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/pro
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { isRelativeFile, isWithin } from "./paths";
-import { FILE_EDIT_LIMIT, type FileEntry, type FileRead, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
+import { FILE_EDIT_LIMIT, joinHostPath, type FileEntry, type FileRead, type FileRevealResult, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
 
 const exec = promisify(execFile);
 const LIST_LIMIT = 2000, UPLOAD_LIMIT = FILE_EDIT_LIMIT * 2, UPLOAD_TTL = 2 * 60 * 1000;
@@ -58,7 +58,11 @@ export async function statWorkspaceFiles(root: string, paths: readonly string[])
   return { entries };
 }
 
-export async function listDirectory(root: string, requested: string): Promise<{ path: string; entries: FileEntry[]; truncated: boolean }> {
+export async function listDirectory(
+  root: string,
+  requested: string,
+  options?: { skipGitIgnore?: boolean },
+): Promise<{ path: string; entries: FileEntry[]; truncated: boolean }> {
   const path = checkedPath(requested);
   const directory = await inside(root, path);
   if (!(await stat(directory)).isDirectory()) throw new Error("This path is not a folder.");
@@ -68,10 +72,42 @@ export async function listDirectory(root: string, requested: string): Promise<{ 
     name: entry.name, path: path ? `${path}/${entry.name}` : entry.name,
     type: entry.isDirectory() ? "dir" : entry.isSymbolicLink() ? "symlink" : "file", ignored: false,
   }));
-  const ignored = await ignoredSet(root, entries.map((entry) => entry.type === "dir" ? `${entry.path}/` : entry.path));
-  for (const entry of entries) entry.ignored = ignored.has(entry.path) || ignored.has(`${entry.path}/`);
+  if (!options?.skipGitIgnore) {
+    const ignored = await ignoredSet(root, entries.map((entry) => entry.type === "dir" ? `${entry.path}/` : entry.path));
+    for (const entry of entries) entry.ignored = ignored.has(entry.path) || ignored.has(`${entry.path}/`);
+  }
   entries.sort((a, b) => (a.type === "dir" ? 0 : 1) - (b.type === "dir" ? 0 : 1) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
   return { path, entries, truncated };
+}
+
+export async function revealWorkspacePath(
+  root: string,
+  requested: string,
+  options?: {
+    displayRoot?: string;
+    platform?: NodeJS.Platform;
+    launcher?: (file: string, args: string[]) => Promise<void>;
+  },
+): Promise<FileRevealResult> {
+  const realRoot = await realpath(root);
+  const path = checkedPath(requested);
+  const target = await inside(realRoot, path);
+  const info = await stat(target);
+  const platform = options?.platform ?? process.platform;
+  const run = options?.launcher ?? (async (file: string, args: string[]) => {
+    await exec(file, args, { timeout: 10000 });
+  });
+  if (platform === "darwin") {
+    // Open ordinary directories directly in Finder; reveal files (and macOS .app bundles) without executing them.
+    const openDirectly = info.isDirectory() && !target.toLowerCase().endsWith(".app");
+    await run("open", openDirectly ? [target] : ["-R", target]);
+  } else if (platform === "win32") {
+    await run("explorer.exe", info.isDirectory() ? [target] : [`/select,${target}`]);
+  } else {
+    const dir = info.isDirectory() ? target : dirname(target);
+    await run("xdg-open", [dir]);
+  }
+  return { revealed: true, absolutePath: joinHostPath(options?.displayRoot ?? root, path) };
 }
 
 export async function readWorkspaceFile(root: string, requested: string): Promise<FileRead> {

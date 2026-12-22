@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, TextInput as NativeTextInput, View, type Fla
 import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Markdown, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { chunkForUpload, fileReadRpc, fileWriteRpc, type FileWriteResult } from "../shared/files";
+import { chunkForUpload, fileReadRpc, fileRevealRpc, fileWriteRpc, joinHostPath, type FileWriteResult } from "../shared/files";
 import { isMarkdownPath } from "../shared/file-links";
 import { codeTokens, syntaxPalette } from "../shared/syntax";
 import { codeReviewPalette } from "../shared/appearance";
@@ -21,6 +21,8 @@ export type FileMarkdownScope = { instId: string; agentId: string; paseoWorkspac
 
 export function FileViewer({
   workspaceId,
+  workspaceRoot,
+  readOnly = false,
   hostId,
   path,
   colors,
@@ -34,6 +36,8 @@ export function FileViewer({
   onDirtyChange,
 }: {
   workspaceId: string;
+  workspaceRoot?: string;
+  readOnly?: boolean;
   hostId: string;
   path: string;
   colors: Colors;
@@ -47,10 +51,10 @@ export function FileViewer({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t, translateBackend } = useMessages(), toast = useToast();
-  const readCall = useRpc(fileReadRpc), writeCall = useRpc(fileWriteRpc);
+  const readCall = useRpc(fileReadRpc), writeCall = useRpc(fileWriteRpc), revealCall = useRpc(fileRevealRpc);
   const canPreview = isMarkdownPath(path) && typeof Markdown === "function";
   const [viewMode, setViewMode] = useState<"preview" | "source">(() => (canPreview && !highlight?.start ? "preview" : "source"));
-  const [editing, setEditing] = useState<Editing | null>(null), [saving, setSaving] = useState(false), [conflict, setConflict] = useState(false);
+  const [editing, setEditing] = useState<Editing | null>(null), [saving, setSaving] = useState(false), [conflict, setConflict] = useState(false), [revealing, setRevealing] = useState(false);
 
   const opened = useQuery({
     queryKey: ["devspace-file", hostId, workspaceId, path],
@@ -113,6 +117,20 @@ export function FileViewer({
   useEffect(() => (editing ? watchSaveShortcut(() => { void saveRef.current(); }) : undefined), [!!editing]);
 
   const data = opened.data;
+  const isReadOnly = Boolean(readOnly || data?.readOnly);
+  const absolutePath = data?.absolutePath ?? (workspaceRoot && (workspaceRoot.startsWith("/") || /^[A-Za-z]:[\\/]/.test(workspaceRoot)) ? joinHostPath(workspaceRoot, path) : null);
+  const revealFile = async () => {
+    if (revealing) return;
+    setRevealing(true);
+    try {
+      await revealCall({ workspaceId, path });
+      toast.show(t("filesRevealed"));
+    } catch (error) {
+      toast.error(error instanceof Error ? translateBackend(error.message) : t("filesRevealFailed"));
+    } finally {
+      setRevealing(false);
+    }
+  };
   const showPreview = canPreview && !editing && viewMode === "preview" && data?.kind === "text" && data.content != null;
 
   return (
@@ -121,22 +139,28 @@ export function FileViewer({
         {onBack && !wide ? <ToolButton icon="ArrowLeft" label={t("filesBack")} colors={colors} touch onPress={onBack} /> : null}
         <FileTypeIcon path={path} size={14} colors={colors} />
         <Text numberOfLines={1} ellipsizeMode="middle" selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 12, fontWeight: "500" }}>
-          {path}{dirty ? `  ·  ${t("filesUnsavedMark")}` : ""}
+          {isReadOnly ? (absolutePath ?? path) : path}{dirty ? `  ·  ${t("filesUnsavedMark")}` : ""}
         </Text>
+        {isReadOnly ? (
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, borderWidth: 1, borderColor: colors.border }}>
+            {t("filesReadOnly")}
+          </Text>
+        ) : null}
         {canPreview && !editing && data?.kind === "text" ? (
           <View style={{ flexDirection: "row", borderRadius: 4, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
             <SegmentButton label={t("filePreview")} active={viewMode === "preview"} colors={colors} onPress={() => setViewMode("preview")} />
             <SegmentButton label={t("fileSource")} active={viewMode === "source"} colors={colors} onPress={() => setViewMode("source")} />
           </View>
         ) : null}
-        <ToolButton icon="Copy" label={t("filesCopyPath")} colors={colors} touch={!wide} onPress={() => { void copyText(path).then(() => toast.show(t("filesCopied"))); }} />
+        <ToolButton icon="Copy" label={absolutePath ? t("filesCopyAbsolutePath") : t("filesCopyPath")} colors={colors} touch={!wide} onPress={() => { void copyText(absolutePath ?? path).then(() => toast.show(t("filesCopied"))); }} />
+        <ToolButton icon="FolderOpen" label={t("filesRevealInFinder")} colors={colors} touch={!wide} onPress={() => void revealFile()} />
         {onOpenInTab ? <ToolButton icon="ExternalLink" label={t("fileOpenInTab")} colors={colors} touch={!wide} onPress={onOpenInTab} /> : null}
         {editing ? (
           <>
             <SmallButton label={t("filesCancel")} colors={colors} disabled={saving} onPress={() => { setEditing(null); setConflict(false); }} />
             <SmallButton primary label={saving ? t("filesSaving") : t("filesSave")} busy={saving} disabled={!dirty || saving} colors={colors} onPress={() => void save()} />
           </>
-        ) : data?.kind === "text" ? (
+        ) : data?.kind === "text" && !isReadOnly ? (
           <SmallButton
             icon="Pencil"
             label={t("filesEdit")}

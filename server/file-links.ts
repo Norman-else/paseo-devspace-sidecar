@@ -45,42 +45,52 @@ function isLegacyStatUnsupportedError(error: unknown): boolean {
   return /Invalid sidecar request/i.test(message);
 }
 
-function matchWorkspaceForAbsolutePath(
+function matchWorkspacesForAbsolutePath(
   absPath: string,
   workspaces: readonly Workspace[],
   sessionIds: ReadonlySet<string>,
-): { workspace: Workspace; relPath: string } | null {
+): Array<{ workspace: Workspace; relPath: string }> {
   const cleanTarget = normalizeSlashes(absPath);
-  let best: { workspace: Workspace; relPath: string; rootLen: number; inSession: boolean } | null = null;
+  const matches: Array<{ workspace: Workspace; relPath: string; rootLen: number; readOnly: boolean; inSession: boolean }> = [];
 
   for (const workspace of workspaces) {
     if (workspace.missing) continue;
-    const cleanRoot = normalizeSlashes(workspace.root);
-    const caseInsensitive = isWindowsPath(cleanRoot) || isWindowsPath(cleanTarget);
-    const targetCmp = caseInsensitive ? cleanTarget.toLowerCase() : cleanTarget;
-    const rootCmp = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+    const roots = [workspace.root, ...(workspace.readOnly && workspace.sourceRoot ? [workspace.sourceRoot] : [])];
+    let bestForWs: { relPath: string; rootLen: number } | null = null;
+    for (const rawRoot of roots) {
+      const cleanRoot = normalizeSlashes(rawRoot);
+      const caseInsensitive = isWindowsPath(cleanRoot) || isWindowsPath(cleanTarget);
+      const targetCmp = caseInsensitive ? cleanTarget.toLowerCase() : cleanTarget;
+      const rootCmp = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
 
-    let relPath: string | null = null;
-    if (targetCmp === rootCmp) {
-      relPath = "";
-    } else if (targetCmp.startsWith(`${rootCmp}/`)) {
-      relPath = cleanTarget.slice(cleanRoot.length + 1);
+      let relPath: string | null = null;
+      if (targetCmp === rootCmp) {
+        relPath = "";
+      } else if (targetCmp.startsWith(`${rootCmp}/`)) {
+        relPath = cleanTarget.slice(cleanRoot.length + 1);
+      }
+      if (relPath === null) continue;
+      if (!bestForWs || cleanRoot.length > bestForWs.rootLen) {
+        bestForWs = { relPath, rootLen: cleanRoot.length };
+      }
     }
-    if (relPath === null) continue;
-
-    const inSession = sessionIds.has(workspace.id);
-    const rootLen = cleanRoot.length;
-    if (
-      !best ||
-      rootLen > best.rootLen ||
-      (rootLen === best.rootLen && inSession && !best.inSession) ||
-      (rootLen === best.rootLen && inSession === best.inSession && workspace.lastUsedAt > best.workspace.lastUsedAt)
-    ) {
-      best = { workspace, relPath, rootLen, inSession };
-    }
+    if (!bestForWs) continue;
+    matches.push({
+      workspace,
+      relPath: bestForWs.relPath,
+      rootLen: bestForWs.rootLen,
+      readOnly: Boolean(workspace.readOnly),
+      inSession: sessionIds.has(workspace.id),
+    });
   }
 
-  return best ? { workspace: best.workspace, relPath: best.relPath } : null;
+  matches.sort((a, b) =>
+    b.rootLen - a.rootLen ||
+    Number(a.readOnly) - Number(b.readOnly) ||
+    Number(b.inSession) - Number(a.inSession) ||
+    b.workspace.lastUsedAt.localeCompare(a.workspace.lastUsedAt),
+  );
+  return matches.map(({ workspace, relPath }) => ({ workspace, relPath }));
 }
 
 function resolveRelativeFromBase(basePath: string | undefined, targetPath: string): { path: string; escaped: boolean } {
@@ -338,6 +348,7 @@ export async function resolveFileTarget(input: {
             workspaceName: workspaceDisplayName(baseWs),
             path: candidate,
             kind,
+            ...(baseWs.readOnly ? { readOnly: true } : {}),
             ...lines,
           });
         }
@@ -360,10 +371,13 @@ export async function resolveFileTarget(input: {
 
   // 2. Absolute path
   if (parsed.absolute) {
-    const matched = matchWorkspaceForAbsolutePath(parsed.path, active, sessionIds);
-    if (matched) {
-      const kinds = await statViaSidecar(input.request, matched.workspace.id, [matched.relPath], true);
-      if (kinds !== "unsupported") {
+    const matches = matchWorkspacesForAbsolutePath(parsed.path, active, sessionIds);
+    if (matches.length) {
+      let onlyReadOnly = true;
+      for (const matched of matches) {
+        if (!matched.workspace.readOnly) onlyReadOnly = false;
+        const kinds = await statViaSidecar(input.request, matched.workspace.id, [matched.relPath], true);
+        if (kinds === "unsupported") continue;
         const kind = kinds.get(matched.relPath);
         if (kind === "file" || kind === "dir") {
           return fileResolveResultSchema.parse({
@@ -373,8 +387,16 @@ export async function resolveFileTarget(input: {
             workspaceName: workspaceDisplayName(matched.workspace),
             path: matched.relPath,
             kind,
+            ...(matched.workspace.readOnly ? { readOnly: true } : {}),
             ...lines,
           });
+        }
+        if (!matched.workspace.readOnly) return { status: "not_found" };
+      }
+      if (!onlyReadOnly) return { status: "not_found" };
+      if (!input.baseWorkspaceId && !isProjectHostAbsolutePath(parsed.path) && input.mode === "remote") {
+        if ((await statLocal(parsed.path)) === "file") {
+          return fileResolveResultSchema.parse({ status: "vps_file", path: parsed.path, ...lines });
         }
       }
       return { status: "not_found" };
@@ -490,8 +512,9 @@ export async function publishTurnFiles(input: {
   type Probe = { workspace: Workspace; path: string };
   const probesPerTarget: Probe[][] = mentioned.map((target) => {
     if (target.absolute) {
-      const matched = matchWorkspaceForAbsolutePath(target.path, active, sessionIds);
-      return matched && matched.relPath ? [{ workspace: matched.workspace, path: matched.relPath }] : [];
+      return matchWorkspacesForAbsolutePath(target.path, active, sessionIds)
+        .filter((matched) => Boolean(matched.relPath))
+        .map((matched) => ({ workspace: matched.workspace, path: matched.relPath }));
     }
     const probes: Probe[] = [];
     for (const workspace of ranked) {
@@ -530,8 +553,10 @@ export async function publishTurnFiles(input: {
     seen.add(key);
     const item: TurnFileItem = {
       workspaceId: hit.workspace.id,
+      workspaceRoot: hit.workspace.root,
       workspaceName: workspaceDisplayName(hit.workspace),
       path: hit.path,
+      ...(hit.workspace.readOnly ? { readOnly: true } : {}),
       ...lineFields(target),
     };
     files.push(item);

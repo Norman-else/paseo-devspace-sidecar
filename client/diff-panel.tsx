@@ -27,6 +27,7 @@ import { useStickyFileHeader } from "./use-sticky-file-header";
 import { Discussions, InlineDiscussion } from "./review-discussions";
 import { FeedbackComposer, type FeedbackDraft } from "./feedback-composer";
 import { GitActionButton, useGitActions } from "./git-actions";
+import { DEVSPACE_FILE_PANEL_ID } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import type { PrPresence } from "../shared/git-actions";
 import { ReviewOptions } from "./review-options";
@@ -291,10 +292,11 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
           const workspaceName = bound.root.split(/[\\/]/).filter(Boolean).at(-1);
           workspaceLayout.open(
             {
-              panelId: "devspace-file",
+              panelId: DEVSPACE_FILE_PANEL_ID,
               params: {
                 agentId: params.agentId,
                 workspaceId: bound.id,
+                workspaceRoot: bound.root,
                 ...(workspaceName ? { workspaceName } : {}),
                 path,
                 kind: "file",
