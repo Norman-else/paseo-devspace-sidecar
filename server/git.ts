@@ -13,7 +13,7 @@ import type { MergeRequest } from "../shared/pr-merge";
 import { PullRequests } from "./pull-requests";
 import { GitHubReview } from "./github-review";
 import { Checkpoints } from "./checkpoints";
-import { listDirectory, readWorkspaceFile, revealWorkspacePath, statWorkspaceFiles, writeWorkspaceFile } from "./files";
+import { findWorkspaceFilesByName, listDirectory, readWorkspaceFile, revealWorkspacePath, statWorkspaceFiles, writeWorkspaceFile } from "./files";
 import { joinHostPath } from "../shared/files";
 import type { ReviewOptions } from "../shared/review-details";
 type Comparison = Snapshot["comparison"];
@@ -476,6 +476,7 @@ export class LocalDiff {
     if (input.op === "pull-requests") return this.pullRequests(input.workspaceId);
     if (input.op === "git-status") return this.gitStatus(input.workspaceId);
     if (input.op === "files-stat") return this.workspaceRoot(input.workspaceId, { allowReadOnly: true }).then(({ root }) => statWorkspaceFiles(root, input.paths));
+    if (input.op === "files-find") return this.workspaceRoot(input.workspaceId, { allowReadOnly: true }).then(({ root, readOnly }) => findWorkspaceFilesByName(root, input.name, { skipGit: readOnly }));
     if (input.op === "files-list") return this.workspaceRoot(input.workspaceId, { allowReadOnly: true }).then(async ({ workspace, root, readOnly }) => {
       const result = await listDirectory(root, input.path, { skipGitIgnore: readOnly });
       return { ...result, absolutePath: joinHostPath(workspace.root, result.path), ...(readOnly ? { readOnly: true } : {}) };

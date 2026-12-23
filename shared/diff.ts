@@ -84,6 +84,7 @@ export const bridgeRequest = z.discriminatedUnion("op", [
   z.object({ op: z.literal("pull-requests"), workspaceId }),
   z.object({ op: z.literal("git-status"), workspaceId }),
   z.object({ op: z.literal("files-stat"), workspaceId, paths: z.array(z.string().max(4096)).min(1).max(32) }),
+  z.object({ op: z.literal("files-find"), workspaceId, name: z.string().min(1).max(255) }),
   z.object({ op: z.literal("files-list"), workspaceId, path: z.string().max(4096) }),
   z.object({ op: z.literal("files-read"), workspaceId, path: z.string().max(4096) }),
   z.object({ op: z.literal("files-reveal"), workspaceId, path: z.string().max(4096) }),

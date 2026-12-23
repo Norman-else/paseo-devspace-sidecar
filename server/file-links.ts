@@ -6,6 +6,7 @@ import { z } from "zod";
 import { devspaceWorkspaceIds, rankedWorkspaces, workspaceSchema, type BridgeRequest, type Workspace } from "../shared/diff";
 import { extractMentionedFileTargets, parseFileTarget, type ParsedFileTarget } from "../shared/file-links";
 import {
+  fileFindResultSchema,
   fileReadSchema,
   fileResolveResultSchema,
   fileStatResultSchema,
@@ -216,7 +217,7 @@ async function resolveBareFilenameFromTimeline(input: {
   ranked: readonly Workspace[];
   lines: { lineStart?: number; lineEnd?: number };
   request: BridgeCaller;
-}): Promise<FileResolveResult | null> {
+}): Promise<FileResolveResult | "ambiguous" | null> {
   const entries = Array.isArray((input.timeline as { entries?: unknown } | null)?.entries)
     ? (input.timeline as { entries: TimelineLookupEntry[] }).entries
     : [];
@@ -238,7 +239,7 @@ async function resolveBareFilenameFromTimeline(input: {
       matches.set(`${workspace.id}\0${cleanPath}`, { workspace, path: cleanPath });
     }
     if (matches.size === 0) continue;
-    if (matches.size > 1) return null;
+    if (matches.size > 1) return "ambiguous";
     const [{ workspace, path }] = matches.values();
     const kinds = await statViaSidecar(input.request, workspace.id, [path], true);
     if (kinds === "unsupported") return null;
@@ -273,7 +274,7 @@ async function resolveBareFilenameFromTimeline(input: {
       }
     }
     if (candidatePaths.size === 0) continue;
-    if (candidatePaths.size > 1) return null;
+    if (candidatePaths.size > 1) return "ambiguous";
     const [matchedPath] = candidatePaths;
     for (const workspace of input.ranked.slice(0, 4)) {
       const candidates = relativeCandidatesForWorkspace(matchedPath, workspace);
@@ -297,6 +298,85 @@ async function resolveBareFilenameFromTimeline(input: {
     return null;
   }
 
+  return null;
+}
+
+function disambiguateMatchesFromTimeline(matches: readonly string[], timeline: unknown): string | null {
+  if (matches.length === 1) return matches[0];
+  if (matches.length < 2) return null;
+  const entries = Array.isArray((timeline as { entries?: unknown } | null)?.entries)
+    ? (timeline as { entries: unknown[] }).entries
+    : [];
+  if (!entries.length) return null;
+
+  const findUniqueByNeedle = (needles: readonly { candidate: string; needle: string }[]): string | null => {
+    const overallHits = new Set<string>();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(entries[i]);
+      } catch {
+        continue;
+      }
+      if (!serialized) continue;
+      const normalized = serialized.replace(/\\\\/g, "/");
+      const entryHits: string[] = [];
+      for (const { candidate, needle } of needles) {
+        if (normalized.includes(needle)) {
+          entryHits.push(candidate);
+          overallHits.add(candidate);
+        }
+      }
+      if (entryHits.length === 1) return entryHits[0];
+    }
+    return overallHits.size === 1 ? [...overallHits][0] : null;
+  };
+
+  const fullHit = findUniqueByNeedle(matches.map((candidate) => ({ candidate, needle: candidate })));
+  if (fullHit) return fullHit;
+
+  // Also check `parent/basename` when every candidate has a distinct parent folder (handles `cd <dir> && cat <subpath>`).
+  const parentNeedles = matches.map((candidate) => {
+    const parts = candidate.split("/");
+    return { candidate, needle: parts.length >= 2 ? parts.slice(-2).join("/") : candidate };
+  });
+  if (new Set(parentNeedles.map((p) => p.needle)).size === matches.length) {
+    return findUniqueByNeedle(parentNeedles);
+  }
+  return null;
+}
+
+async function resolveBareFilenameFromWorkspaces(input: {
+  bareName: string;
+  timeline: unknown;
+  ranked: readonly Workspace[];
+  lines: { lineStart?: number; lineEnd?: number };
+  request: BridgeCaller;
+}): Promise<FileResolveResult | null> {
+  for (const workspace of input.ranked.slice(0, 4)) {
+    let matches: string[];
+    try {
+      matches = fileFindResultSchema.parse(
+        await input.request({ op: "files-find", workspaceId: workspace.id, name: input.bareName }),
+      ).matches;
+    } catch (error) {
+      if (isLegacyStatUnsupportedError(error)) continue;
+      throw error;
+    }
+    if (!matches.length) continue;
+    const chosen = disambiguateMatchesFromTimeline(matches, input.timeline);
+    if (!chosen) return null;
+    return fileResolveResultSchema.parse({
+      status: "found",
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      workspaceName: workspaceDisplayName(workspace),
+      path: chosen,
+      kind: "file",
+      ...(workspace.readOnly ? { readOnly: true } : {}),
+      ...input.lines,
+    });
+  }
   return null;
 }
 
@@ -431,7 +511,7 @@ export async function resolveFileTarget(input: {
     }
   }
 
-  // 3b. Bare filename fallback (e.g. `screen.py:263-306` after `chat_sdk/screen.py` was mentioned in this session)
+  // 3b. Bare filename fallback: first check session devspace-files/messages, then search bound workspaces via files-find.
   if (!parsed.path.includes("/") && timeline) {
     const fromTimeline = await resolveBareFilenameFromTimeline({
       bareName: parsed.path,
@@ -441,7 +521,17 @@ export async function resolveFileTarget(input: {
       lines,
       request: input.request,
     });
-    if (fromTimeline) return fromTimeline;
+    if (fromTimeline && fromTimeline !== "ambiguous") return fromTimeline;
+    if (fromTimeline !== "ambiguous") {
+      const fromWorkspaces = await resolveBareFilenameFromWorkspaces({
+        bareName: parsed.path,
+        timeline,
+        ranked,
+        lines,
+        request: input.request,
+      });
+      if (fromWorkspaces) return fromWorkspaces;
+    }
   }
 
   // 4. Verified VPS fallback (remote mode, chat clicks only)

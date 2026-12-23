@@ -4,10 +4,12 @@ import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/pro
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { isRelativeFile, isWithin } from "./paths";
-import { FILE_EDIT_LIMIT, joinHostPath, type FileEntry, type FileRead, type FileRevealResult, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
+import { FILE_EDIT_LIMIT, joinHostPath, type FileEntry, type FileFindResult, type FileRead, type FileRevealResult, type FileStatResult, type FileWriteRequest, type FileWriteResult } from "../shared/files";
 
 const exec = promisify(execFile);
 const LIST_LIMIT = 2000, UPLOAD_LIMIT = FILE_EDIT_LIMIT * 2, UPLOAD_TTL = 2 * 60 * 1000;
+const FIND_LIMIT = 10, FIND_MAX_DEPTH = 12, FIND_MAX_VISITED = 15000;
+const FIND_SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".next", ".turbo", "dist", "build", "target"]);
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** Workspace-relative paths only: no absolute paths, no "..", nothing inside .git (case-insensitive). */
@@ -56,6 +58,87 @@ export async function statWorkspaceFiles(root: string, paths: readonly string[])
     }
   }));
   return { entries };
+}
+
+export async function findWorkspaceFilesByName(
+  root: string,
+  requestedName: string,
+  options?: { skipGit?: boolean },
+): Promise<FileFindResult> {
+  const name = requestedName.trim();
+  if (!name || name === "." || name === ".." || name.toLowerCase() === ".git" || /[\\/\0]/.test(name)) {
+    return { matches: [] };
+  }
+  const realRoot = await realpath(root);
+  const caseInsensitive = process.platform === "win32";
+  const targetName = caseInsensitive ? name.toLowerCase() : name;
+  const sameName = (candidate: string) => (caseInsensitive ? candidate.toLowerCase() === targetName : candidate === targetName);
+
+  const verified: string[] = [];
+  const seen = new Set<string>();
+  const addVerified = async (rel: string): Promise<boolean> => {
+    try {
+      const clean = checkedPath(rel);
+      if (!clean || seen.has(clean)) return false;
+      const target = await inside(realRoot, clean);
+      if (!(await stat(target)).isFile()) return false;
+      seen.add(clean);
+      verified.push(clean);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (!options?.skipGit) {
+    try {
+      const { stdout } = await exec(
+        "git",
+        ["--no-optional-locks", "-C", realRoot, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024 },
+      );
+      for (const rawEntry of stdout.split("\0")) {
+        if (!rawEntry) continue;
+        const normalized = rawEntry.replace(/\\/g, "/");
+        const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+        if (!sameName(base)) continue;
+        await addVerified(normalized);
+        if (verified.length >= FIND_LIMIT) return { matches: verified };
+      }
+      if (verified.length > 0) return { matches: verified };
+    } catch {
+      // Non-Git folder or unavailable git binary: fall back to bounded directory scan below.
+    }
+  }
+
+  let visited = 0;
+  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: realRoot, rel: "", depth: 0 }];
+  while (queue.length > 0 && verified.length < FIND_LIMIT && visited < FIND_MAX_VISITED) {
+    const current = queue.shift()!;
+    let dirents;
+    try {
+      dirents = await readdir(current.abs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of dirents) {
+      visited += 1;
+      if (visited > FIND_MAX_VISITED) break;
+      const entryRel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (current.depth < FIND_MAX_DEPTH && !FIND_SKIP_DIRS.has(entry.name.toLowerCase())) {
+          queue.push({ abs: join(current.abs, entry.name), rel: entryRel, depth: current.depth + 1 });
+        }
+        continue;
+      }
+      if ((entry.isFile() || entry.isSymbolicLink()) && sameName(entry.name)) {
+        await addVerified(entryRel);
+        if (verified.length >= FIND_LIMIT) break;
+      }
+    }
+  }
+
+  return { matches: verified };
 }
 
 export async function listDirectory(

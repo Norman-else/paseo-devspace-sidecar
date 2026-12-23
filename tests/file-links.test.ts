@@ -15,7 +15,7 @@ import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../serve
 import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, joinHostPath, turnFilesTimelineSchema } from "../shared/files.ts";
 import { sessionWorkspaces, type Workspace } from "../shared/diff.ts";
 import { resolveConfiguredExtraRoots } from "../server/config.ts";
-import { revealWorkspacePath } from "../server/files.ts";
+import { findWorkspaceFilesByName, revealWorkspacePath } from "../server/files.ts";
 import { LocalDiff } from "../server/git.ts";
 import { DevSpaceBindingStore } from "../client/binding-store.ts";
 import { findInterceptableLink } from "../client/link-match.ts";
@@ -1170,7 +1170,14 @@ test("resolveConfiguredExtraRoots and joinHostPath normalize paths and reject fi
       platform: "darwin",
       home: "/Users/norman",
     }),
-    ["/tmp", join("/Users/norman", "Downloads")],
+    ["/tmp", "/Users/norman/Downloads"],
+  );
+  assert.deepEqual(
+    resolveConfiguredExtraRoots(["~/Downloads/", "C:\\", "C:\\Temp\\"], {
+      platform: "win32",
+      home: "C:\\Users\\norman",
+    }),
+    ["C:\\Users\\norman\\Downloads", "C:\\Temp"],
   );
   assert.equal(joinHostPath("/tmp", "dolly-rum/out"), "/tmp/dolly-rum/out");
   assert.equal(joinHostPath("/tmp/", ""), "/tmp");
@@ -1379,4 +1386,109 @@ test("resolveFileTarget opens Mac /tmp and /private/tmp directories via read-onl
     rawHref: "/tmp/dolly-rum/out/",
     recognizedLink: false,
   });
+});
+
+test("findWorkspaceFilesByName and resolveFileTarget resolve bare filenames via workspace search and tool-call disambiguation", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "sidecar-find-"));
+  try {
+    await mkdir(join(sandbox, ".agents", "skills", "skill-tuning", "evals", "mercaso-shopper"), { recursive: true });
+    await mkdir(join(sandbox, ".agents", "skills", "skill-tuning", "evals", "other-shopper"), { recursive: true });
+    await mkdir(join(sandbox, "node_modules", "pkg"), { recursive: true });
+    await writeFile(
+      join(sandbox, ".agents", "skills", "skill-tuning", "evals", "mercaso-shopper", "approved_policies.md"),
+      "# policies\n",
+      "utf8",
+    );
+    await writeFile(join(sandbox, "node_modules", "pkg", "approved_policies.md"), "ignored\n", "utf8");
+
+    // 1. Bounded scan skips node_modules and finds the unique file inside nested dot-directories like `.agents`.
+    const found = await findWorkspaceFilesByName(sandbox, "approved_policies.md", { skipGit: true });
+    assert.deepEqual(found, {
+      matches: [".agents/skills/skill-tuning/evals/mercaso-shopper/approved_policies.md"],
+    });
+    assert.deepEqual(await findWorkspaceFilesByName(sandbox, "../escape.md", { skipGit: true }), { matches: [] });
+
+    // 2. resolveFileTarget opens a unique workspace match even when the full path never appeared in assistant_message.
+    const paseoUnique = makeFakePaseo({
+      entries: [
+        { item: { type: "tool_call", name: "mcp__devspace__execute", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
+        { item: { type: "assistant_message", text: "1. `approved_policies.md` 里的业务事实，是你确认过的吗？" } },
+      ],
+    });
+    const requestUnique: BridgeCaller = async (input) => {
+      if (input.op === "catalog") return [wsDolly];
+      if (input.op === "files-stat") return { entries: input.paths.map((path) => ({ path, kind: "missing" })) };
+      if (input.op === "files-find") return { matches: [".agents/skills/skill-tuning/evals/mercaso-shopper/approved_policies.md"] };
+      throw new Error(`unexpected op ${input.op}`);
+    };
+    const resolvedUnique = await resolveFileTarget({
+      agentId: "ag_1",
+      rawTarget: "approved_policies.md:12",
+      mode: "remote",
+      request: requestUnique,
+      paseo: paseoUnique,
+      statLocal: async () => "missing",
+    });
+    assert.deepEqual(resolvedUnique, {
+      status: "found",
+      workspaceId: "ws_dolly",
+      workspaceRoot: wsDolly.root,
+      workspaceName: "Dolly",
+      path: ".agents/skills/skill-tuning/evals/mercaso-shopper/approved_policies.md",
+      kind: "file",
+      lineStart: 12,
+    });
+
+    // 3. When multiple files share a basename, tool_call mentions disambiguate cleanly; untouched collisions return not_found.
+    const requestDup: BridgeCaller = async (input) => {
+      if (input.op === "catalog") return [wsDolly];
+      if (input.op === "files-stat") return { entries: input.paths.map((path) => ({ path, kind: "missing" })) };
+      if (input.op === "files-find") {
+        return {
+          matches: [
+            ".agents/skills/skill-tuning/evals/mercaso-shopper/approved_policies.md",
+            ".agents/skills/skill-tuning/evals/other-shopper/approved_policies.md",
+          ],
+        };
+      }
+      throw new Error(`unexpected op ${input.op}`);
+    };
+    const paseoWithToolHint = makeFakePaseo({
+      entries: [
+        {
+          item: {
+            type: "tool_call",
+            name: "mcp__devspace__execute",
+            status: "completed",
+            detail: { input: { workspace_id: "ws_dolly", code: "cat evals/mercaso-shopper/approved_policies.md" } },
+          },
+        },
+        { item: { type: "assistant_message", text: "Check `approved_policies.md`." } },
+      ],
+    });
+    const disambiguated = await resolveFileTarget({
+      agentId: "ag_1",
+      rawTarget: "approved_policies.md",
+      mode: "remote",
+      request: requestDup,
+      paseo: paseoWithToolHint,
+      statLocal: async () => "missing",
+    });
+    assert.equal(disambiguated.status, "found");
+    if (disambiguated.status === "found") {
+      assert.equal(disambiguated.path, ".agents/skills/skill-tuning/evals/mercaso-shopper/approved_policies.md");
+    }
+
+    const ambiguous = await resolveFileTarget({
+      agentId: "ag_1",
+      rawTarget: "approved_policies.md",
+      mode: "remote",
+      request: requestDup,
+      paseo: paseoUnique,
+      statLocal: async () => "missing",
+    });
+    assert.deepEqual(ambiguous, { status: "not_found" });
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
 });

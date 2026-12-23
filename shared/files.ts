@@ -57,6 +57,8 @@ export const fileStatEntrySchema = z.object({ path: z.string(), kind: z.enum(["f
 export type FileStatEntry = z.infer<typeof fileStatEntrySchema>;
 export const fileStatResultSchema = z.object({ entries: z.array(fileStatEntrySchema) });
 export type FileStatResult = z.infer<typeof fileStatResultSchema>;
+export const fileFindResultSchema = z.object({ matches: z.array(z.string()) });
+export type FileFindResult = z.infer<typeof fileFindResultSchema>;
 
 export const DEVSPACE_FILE_PANEL_ID = "paseo-devspace-sidecar/devspace-file";
 

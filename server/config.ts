@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { z } from "zod";
 
 export const configDirectory = process.env.PASEO_DEVSPACE_SIDECAR_HOME ?? join(homedir(), ".config", "paseo-devspace-sidecar");
@@ -31,6 +31,7 @@ export function resolveConfiguredExtraRoots(
 ): string[] {
   const platform = options?.platform ?? process.platform;
   const home = options?.home ?? homedir();
+  const pathMod = platform === "win32" ? win32 : posix;
   const raw = extraRoots === undefined ? defaultExtraRoots(platform) : extraRoots;
   const seen = new Set<string>();
   const resolved: string[] = [];
@@ -38,7 +39,10 @@ export function resolveConfiguredExtraRoots(
     let trimmed = entry.trim();
     if (!trimmed) continue;
     if (trimmed === "~") trimmed = home;
-    else if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) trimmed = join(home, trimmed.slice(2));
+    else if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+      const rest = trimmed.slice(2);
+      trimmed = pathMod.join(home, platform === "win32" ? rest : rest.replace(/\\/g, "/"));
+    }
     // Never expose the entire filesystem root or a bare drive root.
     const clean = trimmed.replace(/[\\/]+$/, "");
     if (!clean || /^[A-Za-z]:$/.test(clean)) continue;
