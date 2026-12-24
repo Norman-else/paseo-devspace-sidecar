@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -48,12 +48,15 @@ type PlanRecord = {
   blockers: string[];
   changeCount: number;
   precious: string[];
+  preciousTotal: number;
+  preciousDigest: string;
   expires: number;
 };
 
 type JobRecord = Omit<PlanRecord, "expires"> & {
   token: string;
   requestId: string;
+  allowIgnored: boolean;
   phase: "closing" | "done" | "failed" | "unknown";
   recoveryRef: string;
   error: string | null;
@@ -141,9 +144,11 @@ export class NativeGitCleanup {
     if (changes.length) blockers.push("changes");
     const precious = (await git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ".", ...disposableExcludes]))
       .split("\0")
-      .filter((p) => p && !isDisposablePath(p));
+      .filter((p) => p && !isDisposablePath(p))
+      .sort();
     if (precious.length) blockers.push("ignored");
     if (this.closing.has(id)) blockers.push("busy");
+    const preciousDigest = createHash("sha256").update(precious.join("\0")).digest("hex");
     return {
       sourceId: this.state.sourceId,
       workspaceId: id,
@@ -154,7 +159,9 @@ export class NativeGitCleanup {
       lastUsedAt: entryInfo.lastUsedAt,
       blockers,
       changeCount: changes.length,
-      precious: precious.slice(0, 20),
+      precious: precious.slice(0, 50),
+      preciousTotal: precious.length,
+      preciousDigest,
     };
   }
 
@@ -166,7 +173,8 @@ export class NativeGitCleanup {
       if (plan.expires < Date.now()) delete this.state.plans[key];
     }
     this.persist();
-    return { ...value, token };
+    const { preciousDigest: _digest, ...publicPreview } = value;
+    return { ...publicPreview, token };
   }
 
   private publicJob(job: JobRecord) {
@@ -179,7 +187,8 @@ export class NativeGitCleanup {
     };
   }
 
-  async execute(id: string, token: string, requestId: string) {
+  async execute(id: string, token: string, requestId: string, options?: { allowIgnored?: boolean }) {
+    const allowIgnored = Boolean(options?.allowIgnored);
     const previous = this.state.jobs[requestId];
     if (previous) {
       if (previous.workspaceId !== id || previous.token !== token) throw new Error("Cleanup request identity changed.");
@@ -191,7 +200,12 @@ export class NativeGitCleanup {
     }
     if (this.closing.has(id)) throw new Error("A cleanup is already in progress for this worktree.");
     const current = await this.inspect(id);
-    if (current.blockers.length) throw new Error("Worktree is busy or contains files that need attention.");
+    if (current.blockers.some((b) => !(allowIgnored && b === "ignored"))) {
+      throw new Error("Worktree is busy or contains files that need attention.");
+    }
+    if (allowIgnored && plan.preciousDigest && current.preciousDigest !== plan.preciousDigest) {
+      throw new Error("The worktree changed after preview. Refresh before confirming.");
+    }
     for (const key of ["sourceId", "root", "sourceRoot", "head", "branch", "lastUsedAt"] as const) {
       if (plan[key] !== current[key]) throw new Error("The worktree changed after preview. Refresh before confirming.");
     }
@@ -202,6 +216,7 @@ export class NativeGitCleanup {
       ...current,
       token,
       requestId,
+      allowIgnored,
       phase: "closing",
       recoveryRef: `refs/paseo-host-desk/recovery/${id}`,
       error: null,
@@ -220,7 +235,12 @@ export class NativeGitCleanup {
       await git(job.sourceRoot, ["worktree", "lock", "--reason", "Paseo Host Desk confirmed cleanup", job.root]);
       locked = true;
       const check = await this.inspect(job.workspaceId);
-      if (check.blockers.some((b) => b !== "locked" && b !== "busy") || check.head !== job.head || check.lastUsedAt !== job.lastUsedAt) {
+      if (
+        check.blockers.some((b) => b !== "locked" && b !== "busy" && !(job.allowIgnored && b === "ignored")) ||
+        (job.allowIgnored && job.preciousDigest && check.preciousDigest !== job.preciousDigest) ||
+        check.head !== job.head ||
+        check.lastUsedAt !== job.lastUsedAt
+      ) {
         throw new Error("The worktree changed or became busy. Refresh the preview.");
       }
       await git(job.sourceRoot, ["update-ref", job.recoveryRef, job.head]);

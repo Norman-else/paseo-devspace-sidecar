@@ -754,7 +754,7 @@ export class LocalDiff {
     if (input.op === "cleanup-preview" || input.op === "cleanup-execute" || input.op === "cleanup-status") {
       if (input.workspaceId.startsWith("ws_dc_")) {
         if (input.op === "cleanup-preview") return this.nativeCleanup.preview(input.workspaceId);
-        if (input.op === "cleanup-execute") return this.nativeCleanup.execute(input.workspaceId, input.token, input.requestId);
+        if (input.op === "cleanup-execute") return this.nativeCleanup.execute(input.workspaceId, input.token, input.requestId, { allowIgnored: Boolean(input.allowIgnored) });
         return this.nativeCleanup.status(input.workspaceId, input.requestId);
       }
       if (!this.cleanup) throw new Error("DevSpace lifecycle adapter is unavailable.");

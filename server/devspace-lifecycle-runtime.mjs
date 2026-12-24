@@ -82,30 +82,35 @@ export class DevspaceLifecycle {
     const changes = (await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).split('\0').filter(Boolean);
     if (changes.length) blockers.push('changes');
     // Cache folders are excluded by pathspec so large ones (.venv, node_modules) are never listed file by file.
-    const precious = (await git(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.', ...disposableExcludes])).split('\0').filter(p => p && !disposable(p));
+    const precious = (await git(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.', ...disposableExcludes])).split('\0').filter(p => p && !disposable(p)).sort();
     if (precious.length) blockers.push('ignored');
     if (this.busy(id)) blockers.push('busy');
-    return { sourceId: this.state.sourceId, workspaceId: id, root, sourceRoot, head, branch, lastUsedAt: session.lastUsedAt, blockers, changeCount: changes.length, precious: precious.slice(0, 20) };
+    const preciousDigest = createHash('sha256').update(precious.join('\0')).digest('hex');
+    return { sourceId: this.state.sourceId, workspaceId: id, root, sourceRoot, head, branch, lastUsedAt: session.lastUsedAt, blockers, changeCount: changes.length, precious: precious.slice(0, 50), preciousTotal: precious.length, preciousDigest };
   }
   async preview(id) {
     const value = await this.inspect(id), token = randomUUID();
     this.state.plans[token] = { ...value, expires: Date.now() + 5 * 60 * 1000 };
     for (const [key, plan] of Object.entries(this.state.plans)) if (plan.expires < Date.now()) delete this.state.plans[key];
-    this.persist(); return { ...value, token };
+    this.persist();
+    const { preciousDigest: _digest, ...publicPreview } = value;
+    return { ...publicPreview, token };
   }
-  async execute(id, token, requestId) {
+  async execute(id, token, requestId, options = {}) {
+    const allowIgnored = Boolean(options?.allowIgnored);
     const previous = this.state.jobs[requestId];
     if (previous) { if (previous.workspaceId !== id || previous.token !== token) throw new Error('Cleanup request identity changed.'); return this.status(id, requestId); }
     const plan = this.state.plans[token];
     if (!plan || plan.workspaceId !== id || plan.expires < Date.now()) throw new Error('Cleanup preview expired. Refresh it before confirming.');
     if (this.closing.has(id)) throw new Error('A cleanup is already in progress for this worktree.');
     const current = await this.inspect(id);
-    if (current.blockers.length) throw new Error('Worktree is busy or contains files that need attention.');
+    if (current.blockers.some(b => !(allowIgnored && b === 'ignored'))) throw new Error('Worktree is busy or contains files that need attention.');
+    if (allowIgnored && plan.preciousDigest && current.preciousDigest !== plan.preciousDigest) throw new Error('The worktree changed after preview. Refresh before confirming.');
     for (const key of ['sourceId','root','sourceRoot','head','branch','lastUsedAt']) if (plan[key] !== current[key]) throw new Error('The worktree changed after preview. Refresh before confirming.');
     // No await between the final busy check, lease and durable intent.
     if (this.busy(id) || this.closing.has(id)) throw new Error('Worktree is busy.');
     this.closing.add(id); this.runningSinceStart.add(requestId);
-    const job = { ...current, token, requestId, phase: 'closing', recoveryRef: `refs/paseo-host-desk/recovery/${id}`, error: null };
+    const job = { ...current, token, requestId, allowIgnored, phase: 'closing', recoveryRef: `refs/paseo-host-desk/recovery/${id}`, error: null };
     this.state.jobs[requestId] = job; this.persist();
     void this.remove(job).catch(error => console.error('Cleanup journal needs inspection:', error instanceof Error ? error.message : 'unknown')); return this.publicJob(job);
   }
@@ -115,7 +120,8 @@ export class DevspaceLifecycle {
     try {
       await git(job.sourceRoot, ['worktree', 'lock', '--reason', 'Paseo confirmed cleanup', job.root]); locked = true;
       const check = await this.inspect(job.workspaceId);
-      if (check.blockers.some(b => b !== 'locked') || check.head !== job.head || check.lastUsedAt !== job.lastUsedAt) throw new Error('The worktree changed or became busy. Refresh the preview.');
+      if (check.blockers.some(b => b !== 'locked' && !(job.allowIgnored && b === 'ignored')) || check.head !== job.head || check.lastUsedAt !== job.lastUsedAt) throw new Error('The worktree changed or became busy. Refresh the preview.');
+      if (job.allowIgnored && job.preciousDigest && check.preciousDigest !== job.preciousDigest) throw new Error('The worktree changed or became busy. Refresh the preview.');
       await git(job.sourceRoot, ['update-ref', job.recoveryRef, job.head]);
       const changed = this.workspaceStore.database.sqlite.prepare("UPDATE workspace_sessions SET status='inactive' WHERE id=? AND root=? AND status='active' AND last_used_at=?").run(job.workspaceId, this.session(job.workspaceId).root, job.lastUsedAt);
       if (changed.changes !== 1) throw new Error('The workspace registration changed.');
@@ -189,7 +195,7 @@ export function installDevspaceLifecycle(runtime) {
         if (!/^ws_[\w-]+$/.test(input.workspaceId ?? '')) throw new Error('Invalid workspace.');
         let value;
         if (input.op === 'cleanup-preview') value = await engine.preview(input.workspaceId);
-        else if (input.op === 'cleanup-execute' && /^[\w-]{36}$/.test(input.token ?? '') && /^[\w-]{36}$/.test(input.requestId ?? '')) value = await engine.execute(input.workspaceId, input.token, input.requestId);
+        else if (input.op === 'cleanup-execute' && /^[\w-]{36}$/.test(input.token ?? '') && /^[\w-]{36}$/.test(input.requestId ?? '')) value = await engine.execute(input.workspaceId, input.token, input.requestId, { allowIgnored: Boolean(input.allowIgnored) });
         else if (input.op === 'cleanup-status') value = await engine.status(input.workspaceId, input.requestId);
         else throw new Error('Invalid operation.');
         res.json(value);

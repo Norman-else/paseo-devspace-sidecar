@@ -109,7 +109,7 @@ export class CleanupCoordinator {
     for (const [id,p] of Object.entries(this.state.plans)) if (p.expires < Date.now()) delete this.state.plans[id];
     this.save(); return preview;
   }
-  execute(input: { planId: string; archive: boolean; acknowledgeUnmerged: boolean }, paseo: PaseoApi): Promise<CleanupResult> {
+  execute(input: { planId: string; archive: boolean; acknowledgeUnmerged: boolean; allowIgnored?: boolean }, paseo: PaseoApi): Promise<CleanupResult> {
     const previous = this.executing.get(input.planId); if (previous) return previous;
     const task = this.executeOnce(input, paseo).catch(error => {
       const existing = Object.values(this.state.jobs).find(j => j.plan.preview.planId === input.planId);
@@ -133,12 +133,13 @@ export class CleanupCoordinator {
     }
     await archiveEmptyPaseoWorkspaces(paseo, job.plan.paseoWorkspaces, job.result.workspaceCleanup, rows => { job.result.workspaceCleanup = rows; this.save(); });
   }
-  private async executeOnce(input: { planId: string; archive: boolean; acknowledgeUnmerged: boolean }, paseo: PaseoApi) {
+  private async executeOnce(input: { planId: string; archive: boolean; acknowledgeUnmerged: boolean; allowIgnored?: boolean }, paseo: PaseoApi) {
     const prior = Object.values(this.state.jobs).find(j => j.plan.preview.planId === input.planId);
     if (prior) return this.status(prior.result.requestId, paseo, false);
     const plan = this.state.plans[input.planId];
     if (!plan || plan.expires < Date.now()) throw new Error('Cleanup preview expired. Refresh before confirming.');
-    if (plan.preview.blockers.length || input.archive && !plan.preview.archiveAllowed || plan.preview.prState !== 'MERGED' && !input.acknowledgeUnmerged) throw new Error('Review the cleanup requirements before confirming.');
+    const remainingBlockers = plan.preview.blockers.filter(b => !(b === 'ignored' && input.allowIgnored));
+    if (remainingBlockers.length || input.archive && !plan.preview.archiveAllowed || plan.preview.prState !== 'MERGED' && !input.acknowledgeUnmerged) throw new Error('Review the cleanup requirements before confirming.');
     const actors = await this.actors(paseo, plan.agentId, plan.preview.workspaceId, plan.preview.root);
     if (actors.blocked.length || actors.affected.join() !== plan.affected.join() || input.archive && (actors.other || plan.paseoWorkspaces && !this.sameWorkspaceTargets(plan.paseoWorkspaces, this.workspaceTargets(actors.related)))) throw new Error('The associated sessions changed or are busy. Refresh the preview.');
     // Refresh PR identity, independent of the client display.
@@ -146,7 +147,7 @@ export class CleanupCoordinator {
     if (plan.preview.prState === 'MERGED' && (prs.status !== 'available' || !prs.pullRequests.some(p => p.number === plan.preview.prNumber && p.state === 'MERGED' && p.headSha === plan.preview.head))) throw new Error('The merged PR identity could not be verified. Refresh the preview.');
     const result: CleanupResult = { requestId: randomUUID(), workspaceId: plan.preview.workspaceId, root: plan.preview.root, branch: plan.preview.branch, phase: 'cleaning', archive: input.archive, error: null };
     const job = { result, plan, attempted: true }; this.state.jobs[result.requestId] = job; this.save();
-    try { const local = sourceJobSchema.parse(await this.request({ op: 'cleanup-execute', workspaceId: result.workspaceId, token: plan.preview.token, requestId: result.requestId })); if (local.phase === 'failed') { result.phase = 'failed'; result.error = local.error; this.save(); } }
+    try { const local = sourceJobSchema.parse(await this.request({ op: 'cleanup-execute', workspaceId: result.workspaceId, token: plan.preview.token, requestId: result.requestId, ...(input.allowIgnored ? { allowIgnored: true } : {}) })); if (local.phase === 'failed') { result.phase = 'failed'; result.error = local.error; this.save(); } }
     catch { result.phase = 'unknown'; result.error = 'Cleanup outcome is not yet confirmed. Check its status; do not start another deletion.'; this.save(); }
     void this.poll(result.requestId, paseo); return result;
   }

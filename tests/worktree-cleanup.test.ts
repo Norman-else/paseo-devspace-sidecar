@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 // @ts-expect-error Node-only lifecycle adapter deliberately has no client/runtime dependency.
 import { DevspaceLifecycle } from '../server/devspace-lifecycle-runtime.mjs';
 import { CleanupCoordinator } from '../server/cleanup-coordinator';
+import { groupIgnoredPaths } from '../shared/cleanup';
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C',root,...args], { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), 'sidecar-cleanup-')), repo = join(dir,'repo'), tree = join(dir,'trees','task');
@@ -133,4 +134,60 @@ test('an archived legacy receipt can retire its empty Paseo workspace without an
  const c=new CleanupCoordinator(path,async()=>{throw new Error('must not call project host');},async()=>null);
  try{assert.equal((await c.workspaceReceipt('wks_task',mock.api as any))?.requestId,requestId);const done=await c.status(requestId,mock.api as any,true);assert.equal(done.phase,'done');assert.equal(done.workspaceCleanup?.[0].state,'archived');assert.equal(mock.archives(),0);assert.equal(mock.workspaceArchives(),1);}
  finally{c.close();await rm(dir,{recursive:true,force:true});}
+});
+test('allowIgnored removes ignored files cleanly after preview verification, rejects raced ignored files and dirty changes', async () => {
+  assert.deepEqual(
+    groupIgnoredPaths([
+      '.env',
+      '.env.customer-chat',
+      '.superpowers/sdd/task-1-brief.md',
+      '.superpowers/sdd/task-2-brief.md',
+      'secrets/token',
+    ]),
+    [
+      { kind: 'file', label: '.env', count: 1, files: ['.env'] },
+      { kind: 'file', label: '.env.customer-chat', count: 1, files: ['.env.customer-chat'] },
+      {
+        kind: 'folder',
+        label: '.superpowers/sdd/',
+        count: 2,
+        files: ['.superpowers/sdd/task-1-brief.md', '.superpowers/sdd/task-2-brief.md'],
+      },
+      { kind: 'file', label: 'secrets/token', count: 1, files: ['secrets/token'] },
+    ],
+  );
+
+  const f = await fixture();
+  try {
+    await writeFile(join(f.tree, '.env'), 'secret=1\n');
+    await mkdir(join(f.tree, 'secrets'), { recursive: true });
+    await writeFile(join(f.tree, 'secrets', 'a.txt'), 'a');
+
+    const p1 = await f.engine.preview('ws_test');
+    assert.deepEqual(p1.blockers, ['ignored']);
+    assert.equal(p1.preciousTotal, 2);
+
+    // Without allowIgnored, still blocked.
+    await assert.rejects(f.engine.execute('ws_test', p1.token, randomUUID()), /contains files/);
+
+    // A new ignored file racing after preview must fail even with allowIgnored: true.
+    await writeFile(join(f.tree, 'secrets', 'b.txt'), 'b');
+    await assert.rejects(
+      f.engine.execute('ws_test', p1.token, randomUUID(), { allowIgnored: true }),
+      /changed after preview/,
+    );
+
+    // Fresh preview with allowIgnored: true deletes worktree + ignored files cleanly.
+    const p2 = await f.engine.preview('ws_test');
+    assert.deepEqual(p2.blockers, ['ignored']);
+    assert.equal(p2.preciousTotal, 3);
+    const reqId = randomUUID();
+    await f.engine.execute('ws_test', p2.token, reqId, { allowIgnored: true });
+    assert.equal((await f.wait(reqId)).phase, 'done');
+    await assert.rejects(access(f.tree));
+    assert.equal(f.db.prepare('SELECT status FROM workspace_sessions').get()!.status, 'inactive');
+    assert.equal(git(f.repo, 'rev-parse', 'refs/paseo-host-desk/recovery/ws_test'), p2.head);
+  } finally {
+    await f.finish();
+  }
 });
