@@ -130,7 +130,7 @@ export default function contribute(client: PluginClientContext) {
     cleanups.push(client.addWorkspaceRowBadgeItem({
       id: "host-branch",
       title: messages.message("sidebarHostBranchTitle"),
-      icon: "Laptop",
+      icon: "GitBranch",
       Component: WorkspaceBranchBadge,
     }));
   }

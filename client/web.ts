@@ -250,7 +250,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 function makeSvgIcon(
   doc: DomDocumentLike,
-  kind: "laptop" | "folder" | "copy" | "check",
+  kind: "branch" | "folder" | "copy" | "check",
   color: string,
   size = 12,
   strokeWidth = "1.75",
@@ -269,6 +269,28 @@ function makeSvgIcon(
   svg.style.width = `${px}px`;
   svg.style.height = `${px}px`;
   svg.style.flexShrink = "0";
+  if (kind === "branch") {
+    const line = doc.createElementNS(SVG_NS, "line");
+    line.setAttribute("x1", "6");
+    line.setAttribute("x2", "6");
+    line.setAttribute("y1", "3");
+    line.setAttribute("y2", "15");
+    svg.appendChild(line);
+    for (const [cx, cy] of [
+      ["18", "6"],
+      ["6", "18"],
+    ]) {
+      const c = doc.createElementNS(SVG_NS, "circle");
+      c.setAttribute("cx", cx);
+      c.setAttribute("cy", cy);
+      c.setAttribute("r", "3");
+      svg.appendChild(c);
+    }
+    const p = doc.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", "M18 9a9 9 0 0 1-9 9");
+    svg.appendChild(p);
+    return svg;
+  }
   if (kind === "copy") {
     const rect = doc.createElementNS(SVG_NS, "rect");
     rect.setAttribute("width", "14");
@@ -284,15 +306,11 @@ function makeSvgIcon(
     return svg;
   }
   const paths =
-    kind === "laptop"
-      ? [
-          "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16",
-        ]
-      : kind === "check"
-        ? ["M20 6 9 17l-5-5"]
-        : [
-            "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
-          ];
+    kind === "check"
+      ? ["M20 6 9 17l-5-5"]
+      : [
+          "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        ];
   for (const d of paths) {
     const p = doc.createElementNS(SVG_NS, "path");
     p.setAttribute("d", d);
@@ -572,7 +590,7 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
       const mutedColor = inheritedTextColor;
       const makeCopyableRow = (
-        baseIcon: "laptop" | "folder",
+        baseIcon: "branch" | "folder",
         textValue: string,
         copyValue: string,
         options: { wordBreak: "break-word" | "break-all"; pill?: string },
@@ -672,7 +690,7 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
       const branchToCopy = item.branchLabel.includes(" · ")
         ? item.branchLabel.split(" · ").slice(1).join(" · ")
         : item.branchLabel;
-      const row1 = makeCopyableRow("laptop", item.branchLabel, branchToCopy, {
+      const row1 = makeCopyableRow("branch", item.branchLabel, branchToCopy, {
         wordBreak: "break-word",
         ...(item.worktree ? { pill: "worktree" } : {}),
       });
