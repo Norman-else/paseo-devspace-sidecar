@@ -8,6 +8,7 @@ import {
   connectPairingBundleRpc,
   connectPickIdentityFileRpc,
   connectRemoveSourceRpc,
+  connectRemoveTunnelRpc,
   connectSaveRemoteRpc,
   connectSaveServersRpc,
   connectSetupTunnelRpc,
@@ -154,6 +155,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const testCall = useRpc(connectTestRpc);
   const saveRemoteCall = useRpc(connectSaveRemoteRpc);
   const removeSourceCall = useRpc(connectRemoveSourceRpc);
+  const removeTunnelCall = useRpc(connectRemoveTunnelRpc);
   const saveServersCall = useRpc(connectSaveServersRpc);
   const listKeysCall = useRpc(connectListKeysRpc);
   const pickKeyCall = useRpc(connectPickIdentityFileRpc);
@@ -377,6 +379,20 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       toast.error(translateBackend(error instanceof Error ? error.message : t("connectActionFailed")));
     } finally {
       setSavingRemote(false);
+    }
+  };
+
+  const [removingTunnel, setRemovingTunnel] = useState<string | null>(null);
+  const removeTunnel = async (label: string) => {
+    setRemovingTunnel(label);
+    try {
+      await removeTunnelCall({ label });
+      toast.show(t("connectTunnelRemoved"));
+      invalidateAll();
+    } catch (error) {
+      toast.error(translateBackend(error instanceof Error ? error.message : t("connectActionFailed")));
+    } finally {
+      setRemovingTunnel(null);
     }
   };
 
@@ -639,6 +655,16 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                         {tunnel.transport === "devspace" ? t("connectTunnelTypeDevSpace") : t("connectTunnelTypeSsh", { port: tunnel.port ?? 17677 })}
                       </Text>
                     </View>
+                    {tunnel.transport === "tunnel" ? (
+                      <Button
+                        label={removingTunnel === tunnel.label ? t("connectRemoving") : t("connectStopAndRemove")}
+                        colors={colors}
+                        compact
+                        danger
+                        disabled={removingTunnel === tunnel.label}
+                        onPress={() => void removeTunnel(tunnel.label)}
+                      />
+                    ) : null}
                   </View>
                 ))}
                 <View style={{ flexDirection: "row", paddingTop: 2 }}>

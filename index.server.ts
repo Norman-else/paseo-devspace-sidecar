@@ -20,6 +20,7 @@ import {
   connectPairingBundleRpc,
   connectPickIdentityFileRpc,
   connectRemoveSourceRpc,
+  connectRemoveTunnelRpc,
   connectSaveRemoteRpc,
   connectSaveServersRpc,
   connectSetupTunnelRpc,
@@ -36,6 +37,7 @@ import {
   discoverLocalSshKeys,
   normalizedPlatform,
   pickLocalIdentityFile,
+  removeLocalTunnel,
   setupLocalTunnelAndRemote,
   testLocalBridge,
   testRemoteSource,
@@ -201,6 +203,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(connectPickIdentityFileRpc, async () => {
     const rt = await getRuntime();
     return pickLocalIdentityFile(rt.config);
+  });
+  server.handle(connectRemoveTunnelRpc, async (input) => {
+    const rt = await getRuntime();
+    return removeLocalTunnel(rt.config, configDirectory, input.label);
   });
   server.handle(connectSetupTunnelRpc, async (input) => {
     const rt = await getRuntime();

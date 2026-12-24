@@ -19,6 +19,7 @@ import {
   discoverLocalSshKeys,
   discoverLocalTunnels,
   parseSshTargetOptions,
+  removeLocalTunnel,
 } from "../server/connect.ts";
 import { loadConfig, saveConfig, type Config } from "../server/config.ts";
 
@@ -220,6 +221,18 @@ test("discoverLocalSshKeys detects genuine private keys in ~/.ssh and ~/Pem whil
     assert.deepEqual(tunnels, [
       { target: "ubuntu@52.32.241.74", transport: "devspace", port: 7676, label: "com.normanzuo.devspace-vps-tunnel" },
     ]);
+
+    // Managed Host Desk tunnels can be removed cleanly; DevSpace's own tunnel is strictly refused.
+    const managedPlist = join(agents, "com.paseo-host-desk.tunnel.ubuntu-1.2.3.4.plist");
+    await writeFile(managedPlist, "<plist/>", "utf8");
+    const localCfg: Config = { mode: "local", provider: "auto", port: 7677, token: "k".repeat(40) };
+    await assert.rejects(
+      () => removeLocalTunnel(localCfg, join(home, ".config/paseo-host-desk"), "com.normanzuo.devspace-vps-tunnel", { home, platform: "darwin", skipSystemControl: true }),
+      /Only Host Desk-managed/,
+    );
+    const removed = await removeLocalTunnel(localCfg, join(home, ".config/paseo-host-desk"), "com.paseo-host-desk.tunnel.ubuntu-1.2.3.4", { home, platform: "darwin", skipSystemControl: true });
+    assert.equal(removed.removed, true);
+    await assert.rejects(() => stat(managedPlist));
   } finally {
     await rm(home, { recursive: true, force: true });
   }

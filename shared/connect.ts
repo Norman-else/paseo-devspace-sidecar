@@ -233,6 +233,17 @@ export const connectPickIdentityFileRpc = defineRpc({
   }),
 });
 
+export const connectRemoveTunnelRpc = defineRpc({
+  name: "connect.remove-tunnel",
+  input: z.object({
+    label: z.string().min(1).max(200),
+  }),
+  output: z.object({
+    removed: z.boolean(),
+    label: z.string(),
+  }),
+});
+
 export const connectSetupTunnelRpc = defineRpc({
   name: "connect.setup-tunnel",
   input: z.object({

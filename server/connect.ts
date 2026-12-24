@@ -51,9 +51,6 @@ Start-ScheduledTask -TaskName $name
 const configureRemoteScript = `import json, os, pathlib, sys, tempfile
 incoming=json.load(sys.stdin)
 home=pathlib.Path.home()
-daemon=home/'.paseo'/'config.json'
-if not daemon.is_file() or not json.load(open(daemon)).get('pluginsEnabled',False):
- raise RuntimeError('Enable plugins in Paseo on this VPS before connecting Host Desk.')
 directory=home/'.config'/'paseo-host-desk'
 path=directory/'config.json'
 data=json.load(open(path)) if path.is_file() else None
@@ -685,6 +682,61 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   throw new Error("Native file picker is supported on macOS and Windows.");
 }
 
+export async function removeLocalTunnel(
+  config: Config,
+  configDir: string,
+  label: string,
+  options?: { home?: string; platform?: NodeJS.Platform; skipSystemControl?: boolean },
+): Promise<{ removed: boolean; label: string }> {
+  if (config.mode !== "local") {
+    throw new Error("Tunnels can only be removed on the local computer.");
+  }
+  const cleanLabel = label.trim();
+  const platform = options?.platform ?? process.platform;
+  const home = options?.home ?? homedir();
+
+  if (platform === "darwin") {
+    if (!/^com\.paseo-host-desk\.tunnel\.[a-zA-Z0-9._-]+$/.test(cleanLabel)) {
+      throw new Error("Only Host Desk-managed SSH tunnels can be removed here.");
+    }
+    const safeId = cleanLabel.slice("com.paseo-host-desk.tunnel.".length);
+    const agentPath = join(home, "Library", "LaunchAgents", `${cleanLabel}.plist`);
+    if (!options?.skipSystemControl) {
+      try { await exec("/bin/launchctl", ["bootout", `gui/${process.getuid!()}/${cleanLabel}`]); } catch { /* already stopped */ }
+    }
+    await rm(agentPath, { force: true });
+    await rm(join(configDir, `tunnel-${safeId}.log`), { force: true });
+    return { removed: true, label: cleanLabel };
+  }
+
+  if (platform === "win32") {
+    if (!/^Paseo-Host-Desk-[a-zA-Z0-9._-]+$/.test(cleanLabel)) {
+      throw new Error("Only Host Desk-managed SSH tunnels can be removed here.");
+    }
+    const safeId = cleanLabel.slice("Paseo-Host-Desk-".length);
+    if (!options?.skipSystemControl) {
+      const powershell = join(process.env.WINDIR ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const removeTaskScript = `
+$name = $env:SIDECAR_TASK_NAME
+$existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+if ($existing) {
+  Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+}
+`;
+      await exec(
+        powershell,
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(removeTaskScript, "utf16le").toString("base64")],
+        { windowsHide: true, timeout: 20000, env: { ...process.env, SIDECAR_TASK_NAME: cleanLabel } },
+      ).catch(() => {});
+    }
+    await rm(join(configDir, `windows-tunnel-${safeId}.json`), { force: true });
+    return { removed: true, label: cleanLabel };
+  }
+
+  throw new Error("Managed tunnel removal is supported on macOS and Windows.");
+}
+
 export async function setupLocalTunnelAndRemote(
   config: Config,
   configDir: string,
@@ -711,6 +763,15 @@ export async function setupLocalTunnelAndRemote(
   const sshBin = platform === "win32"
     ? join(process.env.WINDIR ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe")
     : "/usr/bin/ssh";
+
+  // Verify SSH and write remote config BEFORE installing the local background tunnel so a failed
+  // SSH attempt never leaves behind a stale LaunchAgent or Windows scheduled task.
+  let remoteConfigured = false;
+  const source = { name: sourceName, endpoint, token: config.token };
+  if (input.configureRemote) {
+    await runSsh(sshBin, sshTarget, sshBaseArgs, `python3 -c ${shellQuote(configureRemoteScript)}`, JSON.stringify({ source }));
+    remoteConfigured = true;
+  }
 
   let serviceLabel: string | undefined;
   if (!useDevSpace) {
@@ -794,13 +855,6 @@ export async function setupLocalTunnelAndRemote(
     const stalePath = join(homedir(), "Library", "LaunchAgents", `${staleLabel}.plist`);
     try { await exec("/bin/launchctl", ["bootout", `gui/${process.getuid!()}/${staleLabel}`]); } catch { /* none */ }
     await rm(stalePath, { force: true });
-  }
-
-  let remoteConfigured = false;
-  const source = { name: sourceName, endpoint, token: config.token };
-  if (input.configureRemote) {
-    await runSsh(sshBin, sshTarget, sshBaseArgs, `python3 -c ${shellQuote(configureRemoteScript)}`, JSON.stringify({ source }));
-    remoteConfigured = true;
   }
 
   let verified = false;
