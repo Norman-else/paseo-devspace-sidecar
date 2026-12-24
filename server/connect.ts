@@ -26,8 +26,65 @@ import {
   type Config,
   type RemoteSource,
 } from "./config";
-// @ts-expect-error ESM script helper
-import { configureRemoteScript, installTaskScript, shellQuote, taskArguments } from "../scripts/windows-support.mjs";
+const shellQuote = (value: string) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+function quoteWindowsArgument(value: string): string {
+  if (/[\r\n\0"]/.test(value)) throw new Error("Invalid Windows argument.");
+  return '"' + value.replace(/(\\+)$/, "$1$1") + '"';
+}
+const taskArguments = (runner: string, configPath: string) => `${quoteWindowsArgument(runner)} --config ${quoteWindowsArgument(configPath)}`;
+
+const installTaskScript = `
+$ErrorActionPreference = 'Stop'
+$name = $env:SIDECAR_TASK_NAME
+$existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+if ($existing) { Stop-ScheduledTask -TaskName $name -ErrorAction Stop }
+$action = New-ScheduledTaskAction -Execute $env:SIDECAR_NODE -Argument $env:SIDECAR_TASK_ARGS
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
+$principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName $name
+`;
+
+const configureRemoteScript = `import json, os, pathlib, sys, tempfile
+incoming=json.load(sys.stdin)
+home=pathlib.Path.home()
+daemon=home/'.paseo'/'config.json'
+if not daemon.is_file() or not json.load(open(daemon)).get('pluginsEnabled',False):
+ raise RuntimeError('Enable plugins in Paseo on this VPS before connecting Host Desk.')
+directory=home/'.config'/'paseo-host-desk'
+path=directory/'config.json'
+data=json.load(open(path)) if path.is_file() else None
+source=incoming['source']
+if data is not None and data.get('mode')!='remote':
+ data=None
+sources=([data]+data.get('additionalSources',[])) if data else []
+for existing in sources:
+ if existing['endpoint']==source['endpoint'] and (existing['token']!=source['token'] or existing.get('name')!=source['name']):
+  raise RuntimeError('Remote port belongs to another project host. Choose a different port.')
+same=next((existing for existing in sources if existing.get('name')==source['name']),None)
+if same and same['token']!=source['token']:
+ raise RuntimeError('Project source name is already in use with a different credential.')
+if same:
+ same.update(source)
+elif data:
+ additions=data.setdefault('additionalSources',[])
+ if len(additions)>=8: raise RuntimeError('At most eight additional project hosts are supported.')
+ additions.append(source)
+else:
+ data=dict(source,mode='remote',additionalSources=[])
+directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+os.chmod(directory,0o700)
+fd,temp=tempfile.mkstemp(prefix='.config-',dir=directory)
+try:
+ os.fchmod(fd,0o600)
+ with os.fdopen(fd,'w') as f: json.dump(data,f,indent=2)
+ os.replace(temp,path)
+finally:
+ if os.path.exists(temp): os.unlink(temp)
+print('ok')
+`;
 
 const exec = promisify(execFile);
 const SSH_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
