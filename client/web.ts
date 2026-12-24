@@ -200,6 +200,7 @@ type DomRectLike = { left: number; top: number; bottom: number; width: number; h
 type DomElementLike = {
   nodeType: number;
   isConnected?: boolean;
+  parentElement?: DomElementLike | null;
   textContent: string | null;
   children?: ArrayLike<DomElementLike>;
   style: Record<string, string>;
@@ -207,6 +208,7 @@ type DomElementLike = {
   appendChild(child: unknown): void;
   replaceChildren(...nodes: unknown[]): void;
   remove(): void;
+  addEventListener?(type: string, listener: (event?: unknown) => void): void;
   closest?(selector: string): DomElementLike | null;
   getBoundingClientRect(): DomRectLike;
 };
@@ -218,7 +220,18 @@ type DomDocumentLike = {
 };
 type DomWindowLike = {
   innerHeight?: number;
-  getComputedStyle?(el: DomElementLike): { position?: string; visibility?: string; opacity?: string; display?: string };
+  getComputedStyle?(el: DomElementLike): {
+    position?: string;
+    visibility?: string;
+    opacity?: string;
+    display?: string;
+    fontFamily?: string;
+    fontSize?: string;
+    lineHeight?: string;
+    color?: string;
+    gap?: string;
+    rowGap?: string;
+  };
   requestAnimationFrame?(cb: () => void): number;
   cancelAnimationFrame?(id: number): void;
   addEventListener(type: string, listener: () => void, capture?: boolean): void;
@@ -231,31 +244,54 @@ type DomObserverCtor = new (cb: (mutations: DomMutationRecord[]) => void) => {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function makeSvgIcon(doc: DomDocumentLike, kind: "laptop" | "folder", color: string): DomElementLike {
+function makeSvgIcon(doc: DomDocumentLike, kind: "laptop" | "folder" | "copy" | "check", color: string): DomElementLike {
   const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("width", "13");
-  svg.setAttribute("height", "13");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", color);
-  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-width", "1.75");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.style.flexShrink = "0";
+  if (kind === "copy") {
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("width", "14");
+    rect.setAttribute("height", "14");
+    rect.setAttribute("x", "8");
+    rect.setAttribute("y", "8");
+    rect.setAttribute("rx", "2");
+    rect.setAttribute("ry", "2");
+    svg.appendChild(rect);
+    const p = doc.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2");
+    svg.appendChild(p);
+    return svg;
+  }
   const paths =
     kind === "laptop"
       ? [
           "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16",
         ]
-      : [
-          "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
-        ];
+      : kind === "check"
+        ? ["M20 6 9 17l-5-5"]
+        : [
+            "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+          ];
   for (const d of paths) {
     const p = doc.createElementNS(SVG_NS, "path");
     p.setAttribute("d", d);
     svg.appendChild(p);
   }
   return svg;
+}
+
+function copyHoverText(value: string): void {
+  const nav = (globalThis as unknown as { navigator?: { clipboard?: { writeText?(text: string): Promise<void> } } }).navigator;
+  if (nav?.clipboard?.writeText) {
+    void nav.clipboard.writeText(value).catch(() => {});
+  }
 }
 
 function isFloatingTooltipRect(win: DomWindowLike, el: DomElementLike): DomRectLike | null {
@@ -269,16 +305,21 @@ function isFloatingTooltipRect(win: DomWindowLike, el: DomElementLike): DomRectL
 
 function tooltipTextWithoutExt(el: DomElementLike): string {
   const full = el.textContent ?? "";
-  const children = el.children;
-  if (!children) return full;
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i];
-    if (child?.closest?.("[data-host-desk-hover-card]")) {
-      const extText = child.textContent ?? "";
-      if (extText && full.endsWith(extText)) {
-        return full.slice(0, full.length - extText.length);
-      }
+  const findExtText = (node: DomElementLike, depth: number): string => {
+    const children = node.children;
+    if (!children || depth > 4) return "";
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child) continue;
+      if (child.closest?.("[data-host-desk-hover-card]")) return child.textContent ?? "";
+      const nested = findExtText(child, depth + 1);
+      if (nested) return nested;
     }
+    return "";
+  };
+  const extText = findExtText(el, 0);
+  if (extText && full.includes(extText)) {
+    return full.replace(extText, "");
   }
   return full;
 }
@@ -420,22 +461,50 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
     hideVpsRows(tooltip, entry);
 
+    const refRow = hiddenRows[0]?.el ?? null;
+    const mountParent = refRow?.parentElement && refRow.parentElement !== doc.body ? refRow.parentElement : tooltip;
+    // Read computed typography/spacing from a visible sibling row (e.g. `US VPS Claude`) so `display: none` never zeroes styles.
+    let visibleSibling: DomElementLike | null = null;
+    if (mountParent.children) {
+      for (let i = 0; i < mountParent.children.length; i++) {
+        const child = mountParent.children[i];
+        if (!child || child.nodeType !== 1 || child.closest?.("[data-host-desk-hover-card]")) continue;
+        if (child.style.display === "none") continue;
+        visibleSibling = child;
+        break;
+      }
+    }
+    const sampleEl = visibleSibling ?? refRow ?? mountParent;
+    const refStyle = win.getComputedStyle?.(sampleEl);
+    const parentStyle = win.getComputedStyle?.(mountParent);
+    const inheritedFontFamily = refStyle?.fontFamily || parentStyle?.fontFamily || "inherit";
+    const inheritedFontSize = refStyle?.fontSize && refStyle.fontSize !== "0px" ? refStyle.fontSize : "12px";
+    const inheritedLineHeight = refStyle?.lineHeight && refStyle.lineHeight !== "normal" ? refStyle.lineHeight : "16px";
+    const inheritedGap = refStyle?.gap && refStyle.gap !== "normal" ? refStyle.gap : "6px";
+    const rowSpacing = parentStyle?.rowGap && parentStyle.rowGap !== "normal" ? parentStyle.rowGap : "5px";
+
+    if (extEl && extEl.parentElement !== mountParent) {
+      extEl.remove();
+      extEl = null;
+    }
+
     if (!extEl || !extEl.isConnected) {
       const el = doc.createElement("div");
       el.setAttribute("data-host-desk-hover-card", instId);
       Object.assign(el.style, {
         display: "flex",
         flexDirection: "column",
-        gap: "0px",
-        marginTop: "4px",
+        gap: rowSpacing,
         pointerEvents: "auto",
         userSelect: "text",
         webkitUserSelect: "text",
         cursor: "text",
-        fontSize: "12px",
-        lineHeight: "17px",
+        fontFamily: inheritedFontFamily,
+        fontSize: inheritedFontSize,
+        lineHeight: inheritedLineHeight,
+        ...(mountParent === tooltip ? { padding: "0 12px 10px 12px" } : {}),
       });
-      tooltip.appendChild(el);
+      mountParent.appendChild(el);
       extEl = el;
     }
 
@@ -449,66 +518,121 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
       Object.assign(section.style, {
         display: "flex",
         flexDirection: "column",
-        gap: "4px",
+        gap: rowSpacing,
         ...(index > 0
           ? {
-              marginTop: "7px",
-              paddingTop: "7px",
+              marginTop: "4px",
+              paddingTop: "6px",
               borderTop: `1px solid ${entry.colors.border}`,
             }
           : {}),
       });
 
-      const branchColor = item.tone === "info" ? entry.colors.accent : entry.colors.statusSuccess;
-      const row1 = doc.createElement("div");
-      Object.assign(row1.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
-      const laptopIcon = makeSvgIcon(doc, "laptop", branchColor);
-      laptopIcon.style.marginTop = "2px";
-      row1.appendChild(laptopIcon);
-      const branchText = doc.createElement("span");
-      Object.assign(branchText.style, {
-        color: branchColor,
-        fontWeight: "600",
-        wordBreak: "break-word",
-        whiteSpace: "normal",
-        userSelect: "text",
-        webkitUserSelect: "text",
-        flex: "1",
-      });
-      branchText.textContent = item.branchLabel;
-      row1.appendChild(branchText);
-      if (item.worktree) {
-        const tag = doc.createElement("span");
-        Object.assign(tag.style, {
-          fontSize: "10px",
-          padding: "1px 6px",
-          borderRadius: "999px",
-          border: `1px solid ${entry.colors.border}`,
-          color: entry.colors.foregroundMuted,
-          userSelect: "none",
-          flexShrink: "0",
+      const mutedColor = entry.colors.foregroundMuted;
+      const makeCopyableRow = (
+        baseIcon: "laptop" | "folder",
+        textValue: string,
+        copyValue: string,
+        options: { wordBreak: "break-word" | "break-all"; pill?: string },
+      ): DomElementLike => {
+        const row = doc.createElement("div");
+        Object.assign(row.style, {
+          display: "flex",
+          alignItems: "flex-start",
+          gap: inheritedGap,
+          minWidth: "0",
+          cursor: "pointer",
         });
-        tag.textContent = "worktree";
-        row1.appendChild(tag);
-      }
 
-      const row2 = doc.createElement("div");
-      Object.assign(row2.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
-      const folderIcon = makeSvgIcon(doc, "folder", entry.colors.foregroundMuted);
-      folderIcon.style.marginTop = "2px";
-      row2.appendChild(folderIcon);
-      const pathText = doc.createElement("span");
-      Object.assign(pathText.style, {
-        color: entry.colors.foregroundMuted,
-        fontSize: "11px",
-        lineHeight: "15px",
-        wordBreak: "break-all",
-        userSelect: "text",
-        webkitUserSelect: "text",
-        flex: "1",
+        const iconSlot = doc.createElement("span");
+        Object.assign(iconSlot.style, {
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          marginTop: "2px",
+          flexShrink: "0",
+          cursor: "pointer",
+        });
+
+        let hovered = false;
+        let copied = false;
+        let resetTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const updateIcon = () => {
+          const kind = copied ? "check" : hovered ? "copy" : baseIcon;
+          const color = copied ? entry.colors.statusSuccess : hovered ? entry.colors.foreground : mutedColor;
+          iconSlot.replaceChildren(makeSvgIcon(doc, kind, color));
+        };
+        updateIcon();
+
+        row.addEventListener?.("mouseenter", () => {
+          hovered = true;
+          updateIcon();
+        });
+        row.addEventListener?.("mouseleave", () => {
+          hovered = false;
+          updateIcon();
+        });
+        row.addEventListener?.("click", (evt) => {
+          const sel = window.getSelection?.();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+          (evt as { stopPropagation?(): void } | undefined)?.stopPropagation?.();
+          copyHoverText(copyValue);
+          copied = true;
+          updateIcon();
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            copied = false;
+            updateIcon();
+          }, 1400);
+        });
+
+        const textEl = doc.createElement("span");
+        Object.assign(textEl.style, {
+          color: mutedColor,
+          fontWeight: "400",
+          fontFamily: inheritedFontFamily,
+          fontSize: inheritedFontSize,
+          lineHeight: inheritedLineHeight,
+          wordBreak: options.wordBreak,
+          whiteSpace: "normal",
+          userSelect: "text",
+          webkitUserSelect: "text",
+          flex: "1",
+        });
+        textEl.textContent = textValue;
+
+        row.appendChild(iconSlot);
+        row.appendChild(textEl);
+        if (options.pill) {
+          const tag = doc.createElement("span");
+          Object.assign(tag.style, {
+            fontSize: "10px",
+            lineHeight: "14px",
+            padding: "0px 5px",
+            marginTop: "1px",
+            borderRadius: "4px",
+            border: `1px solid ${entry.colors.border}`,
+            color: mutedColor,
+            userSelect: "none",
+            flexShrink: "0",
+          });
+          tag.textContent = options.pill;
+          row.appendChild(tag);
+        }
+        return row;
+      };
+
+      const branchToCopy = item.branchLabel.includes(" · ")
+        ? item.branchLabel.split(" · ").slice(1).join(" · ")
+        : item.branchLabel;
+      const row1 = makeCopyableRow("laptop", item.branchLabel, branchToCopy, {
+        wordBreak: "break-word",
+        ...(item.worktree ? { pill: "worktree" } : {}),
       });
-      pathText.textContent = item.macPath;
-      row2.appendChild(pathText);
+      const row2 = makeCopyableRow("folder", item.macPath, item.macPath, {
+        wordBreak: "break-all",
+      });
 
       section.appendChild(row1);
       section.appendChild(row2);
