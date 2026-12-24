@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +15,7 @@ import {
   suggestedEndpointForBundle,
   validateLoopbackEndpoint,
   type ConnectStatus,
+  type LocalTunnelSummary,
   type SourceHealth,
 } from "../shared/connect";
 import { workspaceSchema, type BridgeRequest } from "../shared/diff";
@@ -222,7 +223,85 @@ export async function testLocalBridge(
   }
 }
 
-export async function buildConnectStatus(config: Config, bridgeRunning: boolean): Promise<ConnectStatus> {
+function parsePlistStrings(xml: string): string[] {
+  const arrMatch = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(xml);
+  if (!arrMatch) return [];
+  const out: string[] = [];
+  for (const m of arrMatch[1].matchAll(/<string>([\s\S]*?)<\/string>/g)) {
+    out.push(m[1].replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
+  }
+  return out;
+}
+
+export async function discoverLocalTunnels(
+  configDir: string,
+  devspaceAdapterReady: boolean,
+  options?: { home?: string; platform?: NodeJS.Platform },
+): Promise<LocalTunnelSummary[]> {
+  const home = options?.home ?? homedir();
+  const platform = options?.platform ?? process.platform;
+  const out: LocalTunnelSummary[] = [];
+  const seen = new Set<string>();
+  const add = (item: LocalTunnelSummary) => {
+    const key = `${item.transport}:${item.target}:${item.port ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+
+  if (platform === "darwin") {
+    const agentsDir = join(home, "Library", "LaunchAgents");
+    try {
+      const entries = await readdir(agentsDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".plist")) continue;
+        const isHostDeskTunnel = entry.name.startsWith("com.paseo-host-desk.tunnel.");
+        const isDevSpaceTunnel = devspaceAdapterReady && /devspace.*tunnel/i.test(entry.name);
+        if (!isHostDeskTunnel && !isDevSpaceTunnel) continue;
+        try {
+          const xml = await readFile(join(agentsDir, entry.name), "utf8");
+          const args = parsePlistStrings(xml);
+          const target = args.at(-1);
+          const rIdx = args.indexOf("-R");
+          const forward = rIdx >= 0 ? args[rIdx + 1] : undefined;
+          const portMatch = forward ? /^127\.0\.0\.1:(\d+):/.exec(forward) : null;
+          const port = portMatch ? Number(portMatch[1]) : undefined;
+          if (target && !target.startsWith("-")) {
+            add({
+              target,
+              transport: isDevSpaceTunnel ? "devspace" : "tunnel",
+              ...(port ? { port } : {}),
+              label: entry.name.replace(/\.plist$/, ""),
+            });
+          }
+        } catch { /* ignore unreadable plist */ }
+      }
+    } catch { /* no LaunchAgents */ }
+  }
+
+  // Also check Windows tunnel configs & saved paired remotes in configDir.
+  try {
+    const entries = await readdir(configDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith("windows-tunnel-") || !entry.name.endsWith(".json")) continue;
+      try {
+        const raw = JSON.parse(await readFile(join(configDir, entry.name), "utf8")) as { host?: string; diffPort?: number };
+        if (raw.host) {
+          add({
+            target: raw.host,
+            transport: "tunnel",
+            ...(typeof raw.diffPort === "number" ? { port: raw.diffPort } : {}),
+            label: `Paseo-Host-Desk-${raw.host}`,
+          });
+        }
+      } catch { /* ignore */ }
+    }
+  } catch { /* no configDir */ }
+
+  return out;
+}
+
+export async function buildConnectStatus(config: Config, bridgeRunning: boolean, configDir?: string): Promise<ConnectStatus> {
   const platform = normalizedPlatform();
   const dbPath = config.mode === "local" ? (config.databasePath ?? defaultDevSpaceDatabasePath()) : defaultDevSpaceDatabasePath();
   const dcPath = config.mode === "local"
@@ -231,6 +310,9 @@ export async function buildConnectStatus(config: Config, bridgeRunning: boolean)
   const devspaceDb = Boolean(dbPath && existsSync(dbPath));
   const desktopCommanderConfig = Boolean(dcPath && existsSync(dcPath));
   const devspaceAdapter = config.mode === "local" ? await probeDevSpaceAdapter(config.devspaceEndpoint) : false;
+  const localTunnels = config.mode === "local" && configDir
+    ? await discoverLocalTunnels(configDir, devspaceAdapter)
+    : [];
 
   const sources = config.mode === "remote"
     ? [
@@ -263,6 +345,7 @@ export async function buildConnectStatus(config: Config, bridgeRunning: boolean)
     },
     desktopCommanderServers: [...(config.desktopCommanderServers ?? [])],
     sources,
+    localTunnels,
     canAutoSetupTunnel: config.mode === "local" && (platform === "darwin" || platform === "win32"),
   };
 }

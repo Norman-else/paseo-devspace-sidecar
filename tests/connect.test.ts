@@ -17,6 +17,7 @@ import {
   buildConnectStatus,
   buildPairingBundleResponse,
   discoverLocalSshKeys,
+  discoverLocalTunnels,
   parseSshTargetOptions,
 } from "../server/connect.ts";
 import { loadConfig, saveConfig, type Config } from "../server/config.ts";
@@ -206,6 +207,19 @@ test("discoverLocalSshKeys detects genuine private keys in ~/.ssh and ~/Pem whil
 
     const found = await discoverLocalSshKeys({ home, platform: "darwin" });
     assert.deepEqual(found.map((k) => k.path).sort(), ["~/.ssh/id_ed25519", "~/Pem/vps.pem"]);
+
+    // Also test local tunnel discovery from macOS LaunchAgents (DevSpace & Host Desk).
+    const agents = join(home, "Library", "LaunchAgents");
+    await mkdir(agents, { recursive: true });
+    await writeFile(
+      join(agents, "com.normanzuo.devspace-vps-tunnel.plist"),
+      `<plist><dict><key>ProgramArguments</key><array><string>/usr/bin/ssh</string><string>-R</string><string>127.0.0.1:7676:127.0.0.1:7676</string><string>ubuntu@52.32.241.74</string></array></dict></plist>`,
+      "utf8",
+    );
+    const tunnels = await discoverLocalTunnels(join(home, ".config/paseo-host-desk"), true, { home, platform: "darwin" });
+    assert.deepEqual(tunnels, [
+      { target: "ubuntu@52.32.241.74", transport: "devspace", port: 7676, label: "com.normanzuo.devspace-vps-tunnel" },
+    ]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

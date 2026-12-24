@@ -111,6 +111,14 @@ export const sourceHealthSchema = z.object({
 });
 export type SourceHealth = z.infer<typeof sourceHealthSchema>;
 
+export const localTunnelSummarySchema = z.object({
+  target: z.string(),
+  transport: z.enum(["devspace", "tunnel"]),
+  port: z.number().int().optional(),
+  label: z.string(),
+});
+export type LocalTunnelSummary = z.infer<typeof localTunnelSummarySchema>;
+
 export const connectStatusSchema = z.object({
   mode: z.enum(["local", "remote"]),
   hostname: z.string(),
@@ -126,6 +134,7 @@ export const connectStatusSchema = z.object({
   }),
   desktopCommanderServers: z.array(z.string()),
   sources: z.array(configuredSourceSummarySchema),
+  localTunnels: z.array(localTunnelSummarySchema).default([]),
   canAutoSetupTunnel: z.boolean(),
 });
 export type ConnectStatus = z.infer<typeof connectStatusSchema>;

@@ -182,6 +182,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
 
   // Collapsible disclosure states — keep the default view super clean!
   const [showAddRemoteForm, setShowAddRemoteForm] = useState(false);
+  const [showConnectVpsForm, setShowConnectVpsForm] = useState(false);
   const [showManualLocal, setShowManualLocal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showManualFields, setShowManualFields] = useState(false);
@@ -409,6 +410,8 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const allRemoteOk = status?.mode === "remote" && status.sources.length > 0 && remoteStatuses.every((h) => h?.ok === true);
   const anyRemoteFailed = status?.mode === "remote" && remoteStatuses.some((h) => h && !h.ok);
   const shouldShowRemoteForm = isVpsSide && (status?.mode !== "remote" || showAddRemoteForm);
+  const hasLocalTunnels = !isVpsSide && (status?.localTunnels?.length ?? 0) > 0;
+  const shouldShowLocalVpsForm = !isVpsSide && (!hasLocalTunnels || showConnectVpsForm);
 
   return (
     <ScrollView
@@ -596,10 +599,18 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
               />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
-                  {status.bridgeRunning ? t("connectLocalReadyTitle") : t("connectLocalOfflineTitle")}
+                  {!status.bridgeRunning
+                    ? t("connectLocalOfflineTitle")
+                    : hasLocalTunnels
+                      ? t("connectLocalPairedTitle")
+                      : t("connectLocalReadyTitle")}
                 </Text>
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-                  {status.bridgeRunning ? t("connectLocalReadyHelp") : t("connectLocalOfflineHelp")}
+                  {!status.bridgeRunning
+                    ? t("connectLocalOfflineHelp")
+                    : hasLocalTunnels
+                      ? t("connectLocalPairedHelp")
+                      : t("connectLocalReadyHelp")}
                 </Text>
               </View>
             </View>
@@ -617,10 +628,34 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                 ) : null}
               </View>
             ) : null}
+            {hasLocalTunnels ? (
+              <View style={{ gap: 6, marginTop: 2 }}>
+                {status.localTunnels.map((tunnel) => (
+                  <View key={`${tunnel.transport}:${tunnel.target}:${tunnel.port ?? ""}`} style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }} numberOfLines={1}>{tunnel.target}</Text>
+                      <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                        {tunnel.transport === "devspace" ? t("connectTunnelTypeDevSpace") : t("connectTunnelTypeSsh", { port: tunnel.port ?? 17677 })}
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+                <View style={{ flexDirection: "row", paddingTop: 2 }}>
+                  <Button
+                    label={showConnectVpsForm ? t("connectHideForm") : t("connectAddAnotherVps")}
+                    icon={showConnectVpsForm ? "ChevronUp" : "Plus"}
+                    colors={colors}
+                    compact
+                    onPress={() => setShowConnectVpsForm((v) => !v)}
+                  />
+                </View>
+              </View>
+            ) : null}
           </Card>
 
-          {/* Connect this local computer to a VPS */}
-          <Card colors={colors}>
+          {/* Connect this local computer to a VPS (auto-collapsed once already paired!) */}
+          {shouldShowLocalVpsForm ? <Card colors={colors}>
             <View style={{ gap: 2 }}>
               <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("connectLocalToVpsTitle")}</Text>
               <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
@@ -737,7 +772,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                 ) : null}
               </View>
             ) : null}
-          </Card>
+          </Card> : null}
         </>
       )}
 

@@ -138,7 +138,7 @@ export default function contribute(server: PluginServerContext) {
   // Guided connection / pairing RPCs
   server.handle(connectStatusRpc, async () => {
     const rt = await getRuntime();
-    return buildConnectStatus(rt.config, rt.bridgeRunning);
+    return buildConnectStatus(rt.config, rt.bridgeRunning, configDirectory);
   });
   server.handle(connectPairingBundleRpc, async (input) => {
     const rt = await getRuntime();
