@@ -607,10 +607,13 @@ export async function discoverLocalSshKeys(
     const key = platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
     if (seen.has(key)) return;
     seen.add(key);
-    const homePrefix = home.endsWith("/") || home.endsWith("\\") ? home : `${home}${platform === "win32" ? "\\" : "/"}`;
-    const display = (platform === "win32" ? absPath.toLowerCase().startsWith(homePrefix.toLowerCase()) : absPath.startsWith(homePrefix))
-      ? `~/${absPath.slice(homePrefix.length).replace(/\\/g, "/")}`
-      : absPath;
+    const normHome = home.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normAbs = absPath.replace(/\\/g, "/");
+    const homePrefix = `${normHome}/`;
+    const matchesHome = platform === "win32" || process.platform === "win32"
+      ? normAbs.toLowerCase().startsWith(homePrefix.toLowerCase())
+      : normAbs.startsWith(homePrefix);
+    const display = matchesHome ? `~/${normAbs.slice(homePrefix.length)}` : absPath;
     results.push({ label: display, path: display });
   };
 

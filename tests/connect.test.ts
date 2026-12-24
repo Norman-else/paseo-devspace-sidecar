@@ -183,7 +183,7 @@ test("parseSshTargetOptions accepts user@IP, SSH port, and tilde identity key pa
   );
   assert.equal(parsed.sshTarget, "ubuntu@52.32.241.74");
   assert.equal(parsed.safeId, "ubuntu-52.32.241.74");
-  assert.deepEqual(parsed.sshBaseArgs, ["-p", "2222", "-i", "/Users/alice/Pem/claude.pem", "-o", "IdentitiesOnly=yes"]);
+  assert.deepEqual(parsed.sshBaseArgs, ["-p", "2222", "-i", join("/Users/alice", "Pem/claude.pem"), "-o", "IdentitiesOnly=yes"]);
 
   const alias = parseSshTargetOptions({ sshHost: "my-vps" }, { checkIdentityExists: false });
   assert.equal(alias.sshTarget, "my-vps");
