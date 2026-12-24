@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { CleanupStatusPanel } from "./client/cleanup-status-panel";
 import { HostConnectPanel, HostConnectScreen } from "./client/connect-panel";
 import { CleanupPanel, DiffPanel } from "./client/diff-panel";
-import { HostBindingStore, workspaceRepoName } from "./client/binding-store";
+import { HostBindingStore, dedupeHostRepos, workspaceRepoName } from "./client/binding-store";
 import { createChatLinkAnchor } from "./client/chat-link-anchor";
 import { HostFilePanel } from "./client/file-panel";
 import { createTurnFilesRenderer } from "./client/turn-files";
@@ -264,6 +264,18 @@ export default function contribute(client: PluginClientContext) {
       ];
       const hasDeskWorkspace = !!context.workspace;
       const hasHostSession = hasDeskWorkspace || context.candidates.length > 0 || context.extraRoots.length > 0;
+      const gitRepos = dedupeHostRepos(
+        [...(context.workspace ? [context.workspace] : []), ...context.candidates]
+          .filter((w) => !w.readOnly && !w.missing && (w.id === context.workspace?.id || Boolean(w.branch)))
+          .map((w) => ({
+            hostWorkspaceId: w.id,
+            branch: w.branch,
+            repoName: workspaceRepoName(w),
+            root: w.root,
+            worktree: isWorktree(w),
+            lastUsedAt: w.lastUsedAt,
+          })),
+      );
       const branchInfo = context.workspace
         ? {
             paseoWorkspaceId: workspaceId,
@@ -273,6 +285,7 @@ export default function contribute(client: PluginClientContext) {
             root: context.workspace.root,
             worktree: isWorktree(context.workspace),
             activityAt: agents.get(agentId)?.lastActivityAt ?? context.workspace.lastUsedAt ?? "",
+            repos: gitRepos,
           }
         : null;
       bindingStore.set(agentId, { hasDeskWorkspace, hasHostSession, roots, branchInfo });

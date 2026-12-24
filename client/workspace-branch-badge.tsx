@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useWorkspace, type PluginWorkspaceRowBadgeItemProps } from "@getpaseo/plugin/client";
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { formatHostBranchBadge, useWorkspaceBranch, type HostBindingStore } from "./binding-store";
@@ -10,17 +10,25 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
     const { t } = useMessages();
     const info = useWorkspaceBranch(store, workspaceId);
     const workspace = useWorkspace(workspaceId);
-    const formatted = info
-      ? formatHostBranchBadge(info, {
-          paseoProjectName: workspace?.projectDisplayName,
-          paseoProjectRoot: workspace?.projectRootPath,
-          paseoDirectory: workspace?.directory,
-        })
-      : null;
+    const formatted = useMemo(
+      () =>
+        info
+          ? formatHostBranchBadge(info, {
+              paseoProjectName: workspace?.projectDisplayName,
+              paseoProjectRoot: workspace?.projectRootPath,
+              paseoDirectory: workspace?.directory,
+            })
+          : null,
+      [info, workspace?.projectDisplayName, workspace?.projectRootPath, workspace?.directory],
+    );
+
+    const itemsKey = formatted
+      ? formatted.items.map((item) => `${item.branchLabel}\0${item.root}\0${item.worktree ? 1 : 0}\0${item.tone}`).join("\n")
+      : "";
 
     useEffect(() => {
       if (!hoverController) return;
-      if (!info || !formatted || !workspace) {
+      if (!info || !formatted || !workspace || !formatted.items.length) {
         hoverController.delete(workspaceId);
         return;
       }
@@ -30,10 +38,12 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
         name: workspace.name,
         shortDir: shortenHomePath(workspace.directory),
         hostLabel: host.label,
-        branch: formatted.fullLabel,
-        macPath: shortenHomePath(info.root),
-        worktree: info.worktree,
-        tone: formatted.tone,
+        items: formatted.items.map((item) => ({
+          branchLabel: item.branchLabel,
+          macPath: shortenHomePath(item.root),
+          worktree: item.worktree,
+          tone: item.tone,
+        })),
         colors: {
           surface1: theme.colors.surface1,
           border: theme.colors.border,
@@ -49,10 +59,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
     }, [
       hoverController,
       workspaceId,
-      info?.root,
-      info?.worktree,
-      formatted?.fullLabel,
-      formatted?.tone,
+      itemsKey,
       workspace?.title,
       workspace?.name,
       workspace?.directory,

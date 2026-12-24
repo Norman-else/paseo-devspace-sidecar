@@ -372,11 +372,10 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
   const renderCard = (entry: WorkspaceHoverEntry, rect: DomRectLike) => {
     const el = ensureCard();
-    const branchColor = entry.tone === "info" ? entry.colors.accent : entry.colors.statusSuccess;
     Object.assign(el.style, {
       display: "flex",
       flexDirection: "column",
-      gap: "5px",
+      gap: "0px",
       left: `${Math.round(rect.left)}px`,
       width: `${Math.round(rect.width)}px`,
       backgroundColor: entry.colors.surface1,
@@ -384,51 +383,90 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
       color: entry.colors.foreground,
     });
 
-    const row1 = doc.createElement("div");
-    Object.assign(row1.style, { display: "flex", alignItems: "center", gap: "7px", minWidth: "0" });
-    row1.appendChild(makeSvgIcon(doc, "laptop", branchColor));
-    const branchText = doc.createElement("span");
-    Object.assign(branchText.style, {
-      color: branchColor,
-      fontWeight: "600",
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-      whiteSpace: "nowrap",
-      flex: "1",
-    });
-    branchText.textContent = entry.branch;
-    row1.appendChild(branchText);
-    if (entry.worktree) {
-      const tag = doc.createElement("span");
-      Object.assign(tag.style, {
-        fontSize: "10px",
-        padding: "1px 6px",
-        borderRadius: "999px",
-        border: `1px solid ${entry.colors.border}`,
-        color: entry.colors.foregroundMuted,
-        flexShrink: "0",
+    const maxVisible = 6;
+    const visibleItems = entry.items.slice(0, maxVisible);
+    const hiddenCount = Math.max(0, entry.items.length - visibleItems.length);
+    const sections: DomElementLike[] = [];
+
+    visibleItems.forEach((item, index) => {
+      const section = doc.createElement("div");
+      Object.assign(section.style, {
+        display: "flex",
+        flexDirection: "column",
+        gap: "4px",
+        ...(index > 0
+          ? {
+              marginTop: "7px",
+              paddingTop: "7px",
+              borderTop: `1px solid ${entry.colors.border}`,
+            }
+          : {}),
       });
-      tag.textContent = "worktree";
-      row1.appendChild(tag);
+
+      const branchColor = item.tone === "info" ? entry.colors.accent : entry.colors.statusSuccess;
+      const row1 = doc.createElement("div");
+      Object.assign(row1.style, { display: "flex", alignItems: "center", gap: "7px", minWidth: "0" });
+      row1.appendChild(makeSvgIcon(doc, "laptop", branchColor));
+      const branchText = doc.createElement("span");
+      Object.assign(branchText.style, {
+        color: branchColor,
+        fontWeight: "600",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+        flex: "1",
+      });
+      branchText.textContent = item.branchLabel;
+      row1.appendChild(branchText);
+      if (item.worktree) {
+        const tag = doc.createElement("span");
+        Object.assign(tag.style, {
+          fontSize: "10px",
+          padding: "1px 6px",
+          borderRadius: "999px",
+          border: `1px solid ${entry.colors.border}`,
+          color: entry.colors.foregroundMuted,
+          flexShrink: "0",
+        });
+        tag.textContent = "worktree";
+        row1.appendChild(tag);
+      }
+
+      const row2 = doc.createElement("div");
+      Object.assign(row2.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
+      const folderIcon = makeSvgIcon(doc, "folder", entry.colors.foregroundMuted);
+      folderIcon.style.marginTop = "2px";
+      row2.appendChild(folderIcon);
+      const pathText = doc.createElement("span");
+      Object.assign(pathText.style, {
+        color: entry.colors.foregroundMuted,
+        fontSize: "11px",
+        lineHeight: "15px",
+        wordBreak: "break-all",
+        flex: "1",
+      });
+      pathText.textContent = item.macPath;
+      row2.appendChild(pathText);
+
+      section.appendChild(row1);
+      section.appendChild(row2);
+      sections.push(section);
+    });
+
+    if (hiddenCount > 0) {
+      const more = doc.createElement("div");
+      Object.assign(more.style, {
+        marginTop: "6px",
+        paddingTop: "6px",
+        borderTop: `1px solid ${entry.colors.border}`,
+        color: entry.colors.foregroundMuted,
+        fontSize: "11px",
+      });
+      more.textContent = `+${hiddenCount} more`;
+      sections.push(more);
     }
 
-    const row2 = doc.createElement("div");
-    Object.assign(row2.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
-    const folderIcon = makeSvgIcon(doc, "folder", entry.colors.foregroundMuted);
-    folderIcon.style.marginTop = "2px";
-    row2.appendChild(folderIcon);
-    const pathText = doc.createElement("span");
-    Object.assign(pathText.style, {
-      color: entry.colors.foregroundMuted,
-      fontSize: "11px",
-      lineHeight: "15px",
-      wordBreak: "break-all",
-      flex: "1",
-    });
-    pathText.textContent = entry.macPath;
-    row2.appendChild(pathText);
-
-    el.replaceChildren(row1, row2);
+    el.replaceChildren(...sections);
 
     const cardHeight = el.getBoundingClientRect().height || 54;
     const viewportH = win.innerHeight ?? 900;

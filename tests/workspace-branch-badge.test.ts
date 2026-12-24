@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   HostBindingStore,
   formatHostBranchBadge,
+  orderHostReposForProject,
   workspaceRepoName,
 } from "../client/binding-store";
 import { matchWorkspaceHoverEntry, shortenHomePath, type WorkspaceHoverEntry } from "../client/hover-tooltip-match";
@@ -24,7 +25,7 @@ test("workspaceRepoName resolves the main repository name from sourceRoot for wo
   );
 });
 
-test("formatHostBranchBadge shows clean branch for matching project, prefixes cross-repo edits, and highlights worktrees", () => {
+test("formatHostBranchBadge shows clean branch for matching project, preserves branch on cross-repo, and highlights worktrees", () => {
   const sameProjectWorktree = formatHostBranchBadge(
     {
       paseoWorkspaceId: "wks_1",
@@ -37,11 +38,19 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     },
     { paseoProjectName: "Navi", paseoProjectRoot: "/home/ubuntu/Workspaces/Navi" },
   );
-  assert.deepEqual(sameProjectWorktree, {
-    label: "feat/chat-reply-feedback",
-    fullLabel: "feat/chat-reply-feedback",
-    tone: "info",
-  });
+  assert.equal(sameProjectWorktree?.label, "feat/chat-reply-feedback");
+  assert.equal(sameProjectWorktree?.fullLabel, "feat/chat-reply-feedback");
+  assert.equal(sameProjectWorktree?.tone, "info");
+  assert.equal(sameProjectWorktree?.extraCount, 0);
+  assert.deepEqual(sameProjectWorktree?.items, [
+    {
+      branchLabel: "feat/chat-reply-feedback",
+      repoName: "Navi",
+      root: "/Users/alice/.devspace/worktrees/Navi-3e48aae1",
+      worktree: true,
+      tone: "info",
+    },
+  ]);
 
   const mainCheckout = formatHostBranchBadge(
     {
@@ -55,11 +64,8 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     },
     { paseoProjectName: "Navi" },
   );
-  assert.deepEqual(mainCheckout, {
-    label: "master",
-    fullLabel: "master",
-    tone: "success",
-  });
+  assert.equal(mainCheckout?.label, "master");
+  assert.equal(mainCheckout?.tone, "success");
 
   const crossRepo = formatHostBranchBadge(
     {
@@ -73,11 +79,9 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     },
     { paseoProjectName: "Navi", paseoProjectRoot: "/home/ubuntu/Workspaces/Navi" },
   );
-  assert.deepEqual(crossRepo, {
-    label: "fix/auth",
-    fullLabel: "mercaso-connector · fix/auth",
-    tone: "info",
-  });
+  assert.equal(crossRepo?.label, "fix/auth");
+  assert.equal(crossRepo?.fullLabel, "mercaso-connector · fix/auth");
+  assert.equal(crossRepo?.tone, "info");
 
   const matchedViaDirectory = formatHostBranchBadge(
     {
@@ -91,11 +95,9 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     },
     { paseoProjectName: null, paseoProjectRoot: null, paseoDirectory: "/home/ubuntu/Workspaces/engineering-agent-registry" },
   );
-  assert.deepEqual(matchedViaDirectory, {
-    label: "master",
-    fullLabel: "master",
-    tone: "success",
-  });
+  assert.equal(matchedViaDirectory?.label, "master");
+  assert.equal(matchedViaDirectory?.fullLabel, "master");
+  assert.equal(matchedViaDirectory?.tone, "success");
 
   const veryLong = formatHostBranchBadge(
     {
@@ -125,14 +127,55 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     },
     { paseoProjectName: "Navi" },
   );
-  assert.deepEqual(detached, {
-    label: "Navi-detached",
-    fullLabel: "Navi-detached",
-    tone: "info",
-  });
+  assert.equal(detached?.label, "Navi-detached");
+  assert.equal(detached?.tone, "info");
 });
 
-test("HostBindingStore.getWorkspaceBranch prefers worktree over checkout, picks latest activity, and keeps stable references", () => {
+test("Rule 1 prioritizes the sidebar project repo, then worktrees, then recency, dedupes roots, and formats +N with full hover list", () => {
+  const ordered = orderHostReposForProject(
+    [
+      { hostWorkspaceId: "ws_conn_wt", branch: "fix/connector", repoName: "mercaso-connector", root: "/Users/alice/.devspace/worktrees/mc-1", worktree: true },
+      { hostWorkspaceId: "ws_ps", branch: "main", repoName: "premier-store-os", root: "/Users/alice/Infras/premier-store-os", worktree: false },
+      { hostWorkspaceId: "ws_navi_main", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi", worktree: false },
+      // Duplicate root with a different DevSpace ID must not be double counted.
+      { hostWorkspaceId: "ws_navi_main_old", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi/", worktree: false },
+      { hostWorkspaceId: "ws_navi_wt", branch: "feat/navi-worktree", repoName: "Navi", root: "/Users/alice/.devspace/worktrees/Navi-1", worktree: true },
+    ],
+    { paseoProjectName: "Navi" },
+  );
+  assert.deepEqual(
+    ordered.map((r) => r.hostWorkspaceId),
+    ["ws_navi_wt", "ws_navi_main", "ws_conn_wt", "ws_ps"],
+  );
+
+  const badge = formatHostBranchBadge(
+    {
+      paseoWorkspaceId: "wks_multi",
+      hostWorkspaceId: "ws_conn_wt",
+      branch: "fix/connector",
+      repoName: "mercaso-connector",
+      root: "/Users/alice/.devspace/worktrees/mc-1",
+      worktree: true,
+      activityAt: "2026-12-24T10:00:00Z",
+      repos: ordered,
+    },
+    { paseoProjectName: "Navi" },
+  );
+  assert.equal(badge?.label, "feat/navi-worktree +3");
+  assert.equal(badge?.extraCount, 3);
+  assert.equal(badge?.tone, "info");
+  assert.deepEqual(
+    badge?.items.map((item) => item.branchLabel),
+    [
+      "Navi · feat/navi-worktree",
+      "Navi · master",
+      "mercaso-connector · fix/connector",
+      "premier-store-os · main",
+    ],
+  );
+});
+
+test("HostBindingStore.getWorkspaceBranch merges repos across agents, prefers worktree over checkout, and keeps stable references", () => {
   const store = new HostBindingStore();
   let notifications = 0;
   store.subscribe(() => { notifications += 1; });
@@ -157,7 +200,7 @@ test("HostBindingStore.getWorkspaceBranch prefers worktree over checkout, picks 
   assert.equal(firstRef?.branch, "master");
   assert.equal(store.getWorkspaceBranch("wks_a"), firstRef);
 
-  // Adding an older worktree still beats a newer main checkout.
+  // Adding an older worktree still beats a newer main checkout and merges both repos.
   store.set("agent_wt1", {
     hasDeskWorkspace: true,
     hasHostSession: true,
@@ -173,6 +216,7 @@ test("HostBindingStore.getWorkspaceBranch prefers worktree over checkout, picks 
     },
   });
   assert.equal(store.getWorkspaceBranch("wks_a")?.branch, "feat/old-wt");
+  assert.equal(store.getWorkspaceBranch("wks_a")?.repos?.length, 2);
 
   // Newer worktree beats older worktree.
   store.set("agent_wt2", {
@@ -237,10 +281,7 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
-      branch: "master",
-      macPath: "~/PersonalRepos/Navi",
-      worktree: false,
-      tone: "success",
+      items: [{ branchLabel: "master", macPath: "~/PersonalRepos/Navi", worktree: false, tone: "success" }],
       colors,
     },
     {
@@ -249,10 +290,10 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
-      branch: "feat/chat-reply-feedback",
-      macPath: "~/.devspace/worktrees/Navi-3e48aae1",
-      worktree: true,
-      tone: "info",
+      items: [
+        { branchLabel: "Navi · feat/chat-reply-feedback", macPath: "~/.devspace/worktrees/Navi-3e48aae1", worktree: true, tone: "info" },
+        { branchLabel: "mercaso-connector · master", macPath: "~/Infras/mercaso-connector", worktree: false, tone: "success" },
+      ],
       colors,
     },
   ];

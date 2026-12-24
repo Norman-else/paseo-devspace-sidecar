@@ -1,13 +1,17 @@
+export type WorkspaceHoverItem = {
+  branchLabel: string;
+  macPath: string;
+  worktree: boolean;
+  tone: "info" | "success";
+};
+
 export type WorkspaceHoverEntry = {
   workspaceId: string;
   title: string;
   name: string;
   shortDir: string;
   hostLabel: string;
-  branch: string;
-  macPath: string;
-  worktree: boolean;
-  tone: "info" | "success";
+  items: WorkspaceHoverItem[];
   colors: {
     surface1: string;
     border: string;

@@ -1,5 +1,14 @@
 import { useSyncExternalStore } from "react";
 
+export type HostRepoBranch = {
+  hostWorkspaceId: string;
+  branch: string | null;
+  repoName: string | null;
+  root: string;
+  worktree: boolean;
+  lastUsedAt?: string;
+};
+
 export type WorkspaceBranchInfo = {
   paseoWorkspaceId: string;
   hostWorkspaceId: string;
@@ -8,6 +17,7 @@ export type WorkspaceBranchInfo = {
   root: string;
   worktree: boolean;
   activityAt: string;
+  repos?: HostRepoBranch[];
 };
 
 export type AgentBinding = {
@@ -32,38 +42,149 @@ export function workspaceRepoName(workspace: { root: string; sourceRoot?: string
   return pathBasename(workspace.sourceRoot ?? workspace.root);
 }
 
+export function normalizeRepoRootKey(root: string): string {
+  const clean = root.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-z]:/i.test(clean) || clean.startsWith("/Users/") ? clean.toLowerCase() : clean;
+}
+
+export function dedupeHostRepos(repos: readonly HostRepoBranch[]): HostRepoBranch[] {
+  const seen = new Set<string>();
+  const out: HostRepoBranch[] = [];
+  for (const repo of repos) {
+    const key = normalizeRepoRootKey(repo.root);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(repo);
+  }
+  return out;
+}
+
+export type ProjectMatchOptions = {
+  paseoProjectName?: string | null;
+  paseoProjectRoot?: string | null;
+  paseoDirectory?: string | null;
+};
+
+function matchesPaseoProject(repoName: string | null | undefined, options?: ProjectMatchOptions): boolean {
+  const repoLower = repoName?.trim().toLowerCase() ?? "";
+  if (!repoLower) return false;
+  const projectName = options?.paseoProjectName?.trim().toLowerCase() ?? "";
+  const projectDir = pathBasename(options?.paseoProjectRoot)?.toLowerCase() ?? "";
+  const workspaceDir = pathBasename(options?.paseoDirectory)?.toLowerCase() ?? "";
+  return (
+    repoLower === projectName ||
+    (Boolean(projectDir) && repoLower === projectDir) ||
+    (Boolean(workspaceDir) && repoLower === workspaceDir)
+  );
+}
+
+/**
+ * Orders repos touched by a session using Rule 1:
+ * 1. Repos matching the sidebar's Paseo project come first.
+ * 2. Within the same match tier, linked worktrees beat main checkouts.
+ * 3. Ties preserve recency order (most recently used first).
+ */
+export function orderHostReposForProject(
+  repos: readonly HostRepoBranch[],
+  options?: ProjectMatchOptions,
+): HostRepoBranch[] {
+  const unique = dedupeHostRepos(repos);
+  return unique
+    .map((repo, index) => ({
+      repo,
+      index,
+      sameProject: matchesPaseoProject(repo.repoName, options) ? 1 : 0,
+      worktree: repo.worktree ? 1 : 0,
+    }))
+    .sort((a, b) => {
+      if (a.sameProject !== b.sameProject) return b.sameProject - a.sameProject;
+      if (a.worktree !== b.worktree) return b.worktree - a.worktree;
+      return a.index - b.index;
+    })
+    .map((item) => item.repo);
+}
+
+export type FormattedRepoItem = {
+  branchLabel: string;
+  repoName: string | null;
+  root: string;
+  worktree: boolean;
+  tone: "info" | "success";
+};
+
 export type FormattedBranchBadge = {
   label: string;
   fullLabel: string;
   tone: "info" | "success";
+  extraCount: number;
+  items: FormattedRepoItem[];
 };
 
 const MAX_BADGE_CHARS = 28;
 
 export function formatHostBranchBadge(
   info: WorkspaceBranchInfo,
-  options?: { paseoProjectName?: string | null; paseoProjectRoot?: string | null; paseoDirectory?: string | null },
+  options?: ProjectMatchOptions,
 ): FormattedBranchBadge | null {
-  const rawBranch = info.branch?.trim() || pathBasename(info.root) || "";
-  if (!rawBranch) return null;
-  const repo = info.repoName?.trim() || null;
-  const projectName = options?.paseoProjectName?.trim().toLowerCase() ?? "";
-  const projectDir = pathBasename(options?.paseoProjectRoot)?.toLowerCase() ?? "";
-  const workspaceDir = pathBasename(options?.paseoDirectory)?.toLowerCase() ?? "";
-  const repoLower = repo?.toLowerCase() ?? "";
-  const sameRepo =
-    !repoLower ||
-    repoLower === projectName ||
-    (Boolean(projectDir) && repoLower === projectDir) ||
-    (Boolean(workspaceDir) && repoLower === workspaceDir);
-  // Keep the narrow sidebar badge focused on the branch name so long repo names never push the branch off-screen.
-  const label = rawBranch.length > MAX_BADGE_CHARS ? `${rawBranch.slice(0, MAX_BADGE_CHARS - 1)}…` : rawBranch;
-  const fullLabel = sameRepo ? rawBranch : `${repo} · ${rawBranch}`;
-  const isDefaultBranch = /^(?:main|master)$/i.test(rawBranch);
+  const sourceRepos: HostRepoBranch[] =
+    info.repos && info.repos.length > 0
+      ? info.repos
+      : [
+          {
+            hostWorkspaceId: info.hostWorkspaceId,
+            branch: info.branch,
+            repoName: info.repoName,
+            root: info.root,
+            worktree: info.worktree,
+          },
+        ];
+  const ordered = orderHostReposForProject(sourceRepos, options);
+  const primary = ordered[0];
+  if (!primary) return null;
+
+  const primaryBranch = primary.branch?.trim() || pathBasename(primary.root) || "";
+  if (!primaryBranch) return null;
+
+  const extraCount = Math.max(0, ordered.length - 1);
+  const suffix = extraCount > 0 ? ` +${extraCount}` : "";
+  const maxBranchChars = Math.max(8, MAX_BADGE_CHARS - suffix.length);
+  const shortBranch =
+    primaryBranch.length > maxBranchChars ? `${primaryBranch.slice(0, maxBranchChars - 1)}…` : primaryBranch;
+  const label = `${shortBranch}${suffix}`;
+
+  const primarySameProject = !primary.repoName || matchesPaseoProject(primary.repoName, options);
+  const primaryDisplay = primarySameProject ? primaryBranch : `${primary.repoName} · ${primaryBranch}`;
+  const fullLabel = extraCount > 0 ? `${primaryDisplay} (+${extraCount})` : primaryDisplay;
+
+  const toneOf = (repo: HostRepoBranch, branchText: string): "info" | "success" =>
+    repo.worktree || !/^(?:main|master)$/i.test(branchText) ? "info" : "success";
+
+  const items: FormattedRepoItem[] = ordered.map((repo) => {
+    const branchText = repo.branch?.trim() || pathBasename(repo.root) || "";
+    const sameProject = !repo.repoName || matchesPaseoProject(repo.repoName, options);
+    const branchLabel =
+      ordered.length > 1
+        ? repo.repoName
+          ? `${repo.repoName} · ${branchText}`
+          : branchText
+        : sameProject
+          ? branchText
+          : `${repo.repoName} · ${branchText}`;
+    return {
+      branchLabel,
+      repoName: repo.repoName,
+      root: repo.root,
+      worktree: repo.worktree,
+      tone: toneOf(repo, branchText),
+    };
+  });
+
   return {
     label,
     fullLabel,
-    tone: info.worktree || !isDefaultBranch ? "info" : "success",
+    tone: toneOf(primary, primaryBranch),
+    extraCount,
+    items,
   };
 }
 
@@ -87,6 +208,26 @@ function sameRoots(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function sameRepos(a: readonly HostRepoBranch[] | undefined, b: readonly HostRepoBranch[] | undefined): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    const left = listA[i];
+    const right = listB[i];
+    if (
+      left.hostWorkspaceId !== right.hostWorkspaceId ||
+      left.branch !== right.branch ||
+      left.repoName !== right.repoName ||
+      left.root !== right.root ||
+      left.worktree !== right.worktree
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function sameBranchInfo(a: WorkspaceBranchInfo | null | undefined, b: WorkspaceBranchInfo | null | undefined): boolean {
   if (!a && !b) return true;
   if (!a || !b) return false;
@@ -97,7 +238,8 @@ function sameBranchInfo(a: WorkspaceBranchInfo | null | undefined, b: WorkspaceB
     a.repoName === b.repoName &&
     a.root === b.root &&
     a.worktree === b.worktree &&
-    a.activityAt === b.activityAt
+    a.activityAt === b.activityAt &&
+    sameRepos(a.repos, b.repos)
   );
 }
 
@@ -111,31 +253,52 @@ export class HostBindingStore {
   }
 
   /**
-   * Returns a referentially stable primary host branch for a Paseo sidebar workspace row.
-   * When multiple agents share a workspace, prefers linked worktrees first, then most recent activity.
+   * Returns a referentially stable aggregated host branch summary for a Paseo sidebar workspace row.
+   * Merges repos across all agents belonging to the same Paseo workspace (deduped by root),
+   * while ordering primary selection by worktree first, then most recent activity.
    */
   getWorkspaceBranch(paseoWorkspaceId: string): WorkspaceBranchInfo | null {
     if (this.workspaceBranchCache.has(paseoWorkspaceId)) {
       return this.workspaceBranchCache.get(paseoWorkspaceId) ?? null;
     }
-    let best: WorkspaceBranchInfo | null = null;
+    const matching: WorkspaceBranchInfo[] = [];
     for (const binding of this.bindings.values()) {
       const info = binding.branchInfo;
-      if (!info || info.paseoWorkspaceId !== paseoWorkspaceId) continue;
-      if (!best) {
-        best = info;
-        continue;
-      }
-      if (info.worktree !== best.worktree) {
-        if (info.worktree) best = info;
-        continue;
-      }
-      if (info.activityAt.localeCompare(best.activityAt) > 0) {
-        best = info;
+      if (info && info.paseoWorkspaceId === paseoWorkspaceId) {
+        matching.push(info);
       }
     }
-    this.workspaceBranchCache.set(paseoWorkspaceId, best);
-    return best;
+    if (!matching.length) {
+      this.workspaceBranchCache.set(paseoWorkspaceId, null);
+      return null;
+    }
+    matching.sort((a, b) => {
+      if (a.worktree !== b.worktree) return a.worktree ? -1 : 1;
+      return b.activityAt.localeCompare(a.activityAt);
+    });
+    const best = matching[0];
+    const mergedRepos = dedupeHostRepos(
+      matching.flatMap((entry) =>
+        entry.repos && entry.repos.length > 0
+          ? entry.repos
+          : [
+              {
+                hostWorkspaceId: entry.hostWorkspaceId,
+                branch: entry.branch,
+                repoName: entry.repoName,
+                root: entry.root,
+                worktree: entry.worktree,
+                lastUsedAt: entry.activityAt,
+              },
+            ],
+      ),
+    );
+    const result: WorkspaceBranchInfo =
+      matching.length === 1 && best.repos && sameRepos(best.repos, mergedRepos)
+        ? best
+        : { ...best, repos: mergedRepos };
+    this.workspaceBranchCache.set(paseoWorkspaceId, result);
+    return result;
   }
 
   set(agentId: string, binding: AgentBindingInput): void {
