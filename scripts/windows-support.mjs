@@ -23,12 +23,21 @@ export function windowsOptions(args) {
   return options;
 }
 export function sshArguments(config) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.host)) throw new Error("Invalid SSH host alias.");
+  if (!/^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.host)) throw new Error("Invalid SSH host alias.");
   for (const field of ["diffPort", "localDiffPort", ...(config.forwardMcp ? ["mcpPort", "localMcpPort"] : [])]) {
     if (!Number.isInteger(config[field]) || config[field] < 1024 || config[field] > 65535) throw new Error(`Invalid ${field}.`);
   }
-  const args = ["-N", "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10",
-    "-R", `127.0.0.1:${config.diffPort}:127.0.0.1:${config.localDiffPort}`];
+  const args = ["-N", "-T"];
+  if (config.sshPort !== undefined) {
+    if (!Number.isInteger(config.sshPort) || config.sshPort < 1 || config.sshPort > 65535) throw new Error("Invalid sshPort.");
+    args.push("-p", String(config.sshPort));
+  }
+  if (config.identityFile) {
+    if (typeof config.identityFile !== "string" || /[\r\n\0]/.test(config.identityFile)) throw new Error("Invalid identityFile.");
+    args.push("-i", config.identityFile, "-o", "IdentitiesOnly=yes");
+  }
+  args.push("-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10",
+    "-R", `127.0.0.1:${config.diffPort}:127.0.0.1:${config.localDiffPort}`);
   if (config.forwardMcp) args.push("-R", `127.0.0.1:${config.mcpPort}:127.0.0.1:${config.localMcpPort}`);
   return [...args, config.host];
 }

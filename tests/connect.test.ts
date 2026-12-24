@@ -16,6 +16,7 @@ import {
   applyServerAliasesConfig,
   buildConnectStatus,
   buildPairingBundleResponse,
+  parseSshTargetOptions,
 } from "../server/connect.ts";
 import { loadConfig, saveConfig, type Config } from "../server/config.ts";
 
@@ -169,4 +170,22 @@ test("connect status never exposes bridge tokens and saveConfig persists atomica
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("parseSshTargetOptions accepts user@IP, SSH port, and tilde identity key paths while rejecting flags/injection", () => {
+  const parsed = parseSshTargetOptions(
+    { sshHost: "ubuntu@52.32.241.74", sshPort: 2222, identityFile: "~/Pem/claude.pem" },
+    { checkIdentityExists: false, home: "/Users/alice" },
+  );
+  assert.equal(parsed.sshTarget, "ubuntu@52.32.241.74");
+  assert.equal(parsed.safeId, "ubuntu-52.32.241.74");
+  assert.deepEqual(parsed.sshBaseArgs, ["-p", "2222", "-i", "/Users/alice/Pem/claude.pem", "-o", "IdentitiesOnly=yes"]);
+
+  const alias = parseSshTargetOptions({ sshHost: "my-vps" }, { checkIdentityExists: false });
+  assert.equal(alias.sshTarget, "my-vps");
+  assert.deepEqual(alias.sshBaseArgs, []);
+
+  assert.throws(() => parseSshTargetOptions({ sshHost: "-oProxyCommand=evil" }, { checkIdentityExists: false }), /valid VPS address/);
+  assert.throws(() => parseSshTargetOptions({ sshHost: "ubuntu@1.2.3.4; rm -rf /" }, { checkIdentityExists: false }), /valid VPS address/);
+  assert.throws(() => parseSshTargetOptions({ sshHost: "ubuntu@1.2.3.4", sshPort: 70000 }, { checkIdentityExists: false }), /SSH port/);
 });

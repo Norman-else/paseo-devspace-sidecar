@@ -206,7 +206,9 @@ export const connectSaveServersRpc = defineRpc({
 export const connectSetupTunnelRpc = defineRpc({
   name: "connect.setup-tunnel",
   input: z.object({
-    sshHost: z.string().min(1).max(120),
+    sshHost: z.string().min(1).max(200),
+    sshPort: z.number().int().min(1).max(65535).optional(),
+    identityFile: z.string().max(1024).optional(),
     remotePort: z.number().int().min(1024).max(65535).optional(),
     forceTunnel: z.boolean().optional(),
     configureRemote: z.boolean().default(true),

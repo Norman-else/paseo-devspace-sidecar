@@ -177,6 +177,8 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
 
   // Local Mac/Windows state
   const [sshHost, setSshHost] = useState("");
+  const [sshPort, setSshPort] = useState("");
+  const [identityFile, setIdentityFile] = useState("");
   const [tunnelPort, setTunnelPort] = useState("");
   const [settingUpTunnel, setSettingUpTunnel] = useState(false);
   const [tunnelOutcome, setTunnelOutcome] = useState<{ ok: boolean; text: string } | null>(null);
@@ -274,9 +276,12 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
     try {
       const parsedPort = tunnelPort.trim() ? Number(tunnelPort.trim()) : undefined;
       const res = await bundleCall(parsedPort && Number.isInteger(parsedPort) ? { remotePort: parsedPort, forceTunnel: true } : { forceTunnel: true });
-      const cmd = sshHost.trim()
-        ? res.manualTunnelCommand.replace("<your-vps-ssh-host>", sshHost.trim())
-        : res.manualTunnelCommand;
+      const extraFlags: string[] = [];
+      if (sshPort.trim() && Number.isInteger(Number(sshPort.trim()))) extraFlags.push(`-p ${sshPort.trim()}`);
+      if (identityFile.trim()) extraFlags.push(`-i ${identityFile.trim().includes(" ") ? JSON.stringify(identityFile.trim()) : identityFile.trim()}`);
+      const targetHost = sshHost.trim() || "<your-vps-ssh-host>";
+      let cmd = res.manualTunnelCommand.replace("<your-vps-ssh-host>", targetHost);
+      if (extraFlags.length) cmd = cmd.replace(/^(ssh(?:\.exe)?)\s+/, `$1 ${extraFlags.join(" ")} `);
       await copyText(cmd);
       setManualCmd(cmd);
       toast.show(t("connectCommandCopied"));
@@ -296,8 +301,11 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
     setTunnelOutcome(null);
     try {
       const parsedPort = tunnelPort.trim() ? Number(tunnelPort.trim()) : undefined;
+      const parsedSshPort = sshPort.trim() ? Number(sshPort.trim()) : undefined;
       const res = await setupTunnelCall({
         sshHost: sshHost.trim(),
+        ...(parsedSshPort && Number.isInteger(parsedSshPort) ? { sshPort: parsedSshPort } : {}),
+        ...(identityFile.trim() ? { identityFile: identityFile.trim() } : {}),
         ...(parsedPort && Number.isInteger(parsedPort) ? { remotePort: parsedPort } : {}),
         configureRemote: true,
       });
@@ -603,6 +611,26 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                   placeholder={t("connectSshHostPlaceholder")}
                   colors={colors}
                 />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  <View style={{ flex: 3, minWidth: 180 }}>
+                    <Field
+                      label={t("connectIdentityFileLabel")}
+                      value={identityFile}
+                      onChangeText={setIdentityFile}
+                      placeholder={t("connectIdentityFilePlaceholder")}
+                      colors={colors}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 90 }}>
+                    <Field
+                      label={t("connectSshPortLabel")}
+                      value={sshPort}
+                      onChangeText={setSshPort}
+                      placeholder="22"
+                      colors={colors}
+                    />
+                  </View>
+                </View>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                   <Button
                     label={settingUpTunnel ? t("connectSettingUp") : t("connectAutoButton")}

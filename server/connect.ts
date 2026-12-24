@@ -87,7 +87,50 @@ print('ok')
 `;
 
 const exec = promisify(execFile);
-const SSH_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const SSH_TARGET_RE = /^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function parseSshTargetOptions(input: {
+  sshHost: string;
+  sshPort?: number;
+  identityFile?: string;
+}, options?: { checkIdentityExists?: boolean; home?: string }): {
+  sshTarget: string;
+  safeId: string;
+  sshBaseArgs: string[];
+  sshPort?: number;
+  identityFile?: string;
+} {
+  const sshTarget = input.sshHost.trim();
+  if (!SSH_TARGET_RE.test(sshTarget)) {
+    throw new Error("Enter a valid VPS address (for example ubuntu@1.2.3.4 or an SSH config alias).");
+  }
+  const sshBaseArgs: string[] = [];
+  let sshPort: number | undefined;
+  if (input.sshPort !== undefined) {
+    if (!Number.isInteger(input.sshPort) || input.sshPort < 1 || input.sshPort > 65535) {
+      throw new Error("SSH port must be between 1 and 65535.");
+    }
+    sshPort = input.sshPort;
+    sshBaseArgs.push("-p", String(sshPort));
+  }
+  let identityFile: string | undefined;
+  const rawKey = input.identityFile?.trim();
+  if (rawKey) {
+    if (/[\r\n\0]/.test(rawKey)) throw new Error("Invalid SSH private key path.");
+    const home = options?.home ?? homedir();
+    identityFile = rawKey === "~"
+      ? home
+      : rawKey.startsWith("~/") || rawKey.startsWith("~\\")
+        ? join(home, rawKey.slice(2))
+        : rawKey;
+    if (options?.checkIdentityExists !== false && !existsSync(identityFile)) {
+      throw new Error(`SSH private key file not found: ${identityFile}`);
+    }
+    sshBaseArgs.push("-i", identityFile, "-o", "IdentitiesOnly=yes");
+  }
+  const safeId = sshTarget.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "vps";
+  return { sshTarget, safeId, sshBaseArgs, sshPort, identityFile };
+}
 
 export function normalizedPlatform(): "darwin" | "win32" | "linux" {
   if (process.platform === "darwin") return "darwin";
@@ -415,11 +458,11 @@ function escapeXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function runSsh(sshBin: string, sshHost: string, command: string, input?: string): Promise<string> {
+function runSsh(sshBin: string, sshTarget: string, sshBaseArgs: readonly string[], command: string, input?: string): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       sshBin,
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", sshHost, command],
+      [...sshBaseArgs, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", sshTarget, command],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
     );
     const out: Buffer[] = [];
@@ -429,7 +472,7 @@ function runSsh(sshBin: string, sshHost: string, command: string, input?: string
     child.once("error", reject);
     child.once("close", (code) => {
       if (code === 0) resolvePromise(Buffer.concat(out).toString("utf8").trim());
-      else reject(new Error(`SSH failed (${code}): ${Buffer.concat(errors).toString("utf8").trim() || "Check your SSH config alias and key authentication."}`));
+      else reject(new Error(`SSH failed (${code}): ${Buffer.concat(errors).toString("utf8").trim() || "Check your VPS address and SSH private key."}`));
     });
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
@@ -439,15 +482,12 @@ function runSsh(sshBin: string, sshHost: string, command: string, input?: string
 export async function setupLocalTunnelAndRemote(
   config: Config,
   configDir: string,
-  input: { sshHost: string; remotePort?: number; forceTunnel?: boolean; configureRemote: boolean },
+  input: { sshHost: string; sshPort?: number; identityFile?: string; remotePort?: number; forceTunnel?: boolean; configureRemote: boolean },
 ) {
   if (config.mode !== "local") {
     throw new Error("Tunnel setup must be run from the local computer hosting your code.");
   }
-  const sshHost = input.sshHost.trim();
-  if (!SSH_HOST_RE.test(sshHost)) {
-    throw new Error("Enter a valid SSH config host alias (letters, digits, ., _, -).");
-  }
+  const { sshTarget, safeId, sshBaseArgs, sshPort, identityFile } = parseSshTargetOptions(input);
   const platform = normalizedPlatform();
   if (platform !== "darwin" && platform !== "win32") {
     throw new Error("Automatic tunnel installation is supported on macOS and Windows. On Linux, use the manual SSH command and pairing code.");
@@ -469,19 +509,20 @@ export async function setupLocalTunnelAndRemote(
   let serviceLabel: string | undefined;
   if (!useDevSpace) {
     if (platform === "darwin") {
-      serviceLabel = `com.paseo-host-desk.tunnel.${sshHost}`;
+      serviceLabel = `com.paseo-host-desk.tunnel.${safeId}`;
       const agentPath = join(homedir(), "Library", "LaunchAgents", `${serviceLabel}.plist`);
       const domain = `gui/${process.getuid!()}`;
       await mkdir(dirname(agentPath), { recursive: true });
       const args = [
         "/usr/bin/ssh", "-N", "-T",
+        ...sshBaseArgs,
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
         "-o", "ServerAliveCountMax=3",
         "-o", "ConnectTimeout=15",
         "-R", `127.0.0.1:${remotePort}:127.0.0.1:${config.port}`,
-        sshHost,
+        sshTarget,
       ];
       await writeFile(
         agentPath,
@@ -490,21 +531,29 @@ export async function setupLocalTunnelAndRemote(
 <plist version="1.0"><dict><key>Label</key><string>${escapeXml(serviceLabel)}</string>
 <key>ProgramArguments</key><array>${args.map((s) => `<string>${escapeXml(s)}</string>`).join("")}</array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
-<key>StandardErrorPath</key><string>${escapeXml(join(configDir, `tunnel-${sshHost}.log`))}</string>
+<key>StandardErrorPath</key><string>${escapeXml(join(configDir, `tunnel-${safeId}.log`))}</string>
 </dict></plist>\n`,
         { mode: 0o600 },
       );
       try { await exec("/bin/launchctl", ["bootout", `${domain}/${serviceLabel}`]); } catch { /* first install */ }
       await exec("/bin/launchctl", ["bootstrap", domain, agentPath]);
     } else {
-      serviceLabel = `Paseo-Host-Desk-${sshHost}`;
+      serviceLabel = `Paseo-Host-Desk-${safeId}`;
       const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
       const runner = join(pluginRoot, "scripts", "tunnel-runner.mjs");
-      const tunnelPath = join(configDir, `windows-tunnel-${sshHost}.json`);
+      const tunnelPath = join(configDir, `windows-tunnel-${safeId}.json`);
       await mkdir(configDir, { recursive: true, mode: 0o700 });
       await writeFile(
         tunnelPath,
-        JSON.stringify({ host: sshHost, diffPort: remotePort, localDiffPort: config.port, forwardMcp: false, sshPath: sshBin }, null, 2) + "\n",
+        JSON.stringify({
+          host: sshTarget,
+          ...(sshPort ? { sshPort } : {}),
+          ...(identityFile ? { identityFile } : {}),
+          diffPort: remotePort,
+          localDiffPort: config.port,
+          forwardMcp: false,
+          sshPath: sshBin,
+        }, null, 2) + "\n",
         { mode: 0o600 },
       );
       const powershell = join(process.env.WINDIR ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -535,7 +584,7 @@ export async function setupLocalTunnelAndRemote(
     }
   } else if (platform === "darwin") {
     // Clean up any stale standalone tunnel for this host when reusing DevSpace.
-    const staleLabel = `com.paseo-host-desk.tunnel.${sshHost}`;
+    const staleLabel = `com.paseo-host-desk.tunnel.${safeId}`;
     const stalePath = join(homedir(), "Library", "LaunchAgents", `${staleLabel}.plist`);
     try { await exec("/bin/launchctl", ["bootout", `gui/${process.getuid!()}/${staleLabel}`]); } catch { /* none */ }
     await rm(stalePath, { force: true });
@@ -544,7 +593,7 @@ export async function setupLocalTunnelAndRemote(
   let remoteConfigured = false;
   const source = { name: sourceName, endpoint, token: config.token };
   if (input.configureRemote) {
-    await runSsh(sshBin, sshHost, `python3 -c ${shellQuote(configureRemoteScript)}`, JSON.stringify({ source }));
+    await runSsh(sshBin, sshTarget, sshBaseArgs, `python3 -c ${shellQuote(configureRemoteScript)}`, JSON.stringify({ source }));
     remoteConfigured = true;
   }
 
@@ -561,7 +610,7 @@ print(json.dumps({'ok':True,'workspaces':len(active)}))
 `;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const out = await runSsh(sshBin, sshHost, `python3 -c ${shellQuote(verifyScript)}`, JSON.stringify(source));
+      const out = await runSsh(sshBin, sshTarget, sshBaseArgs, `python3 -c ${shellQuote(verifyScript)}`, JSON.stringify(source));
       const parsed = JSON.parse(out) as { ok?: boolean; workspaces?: number };
       if (parsed.ok) {
         verified = true;
@@ -579,7 +628,8 @@ print(json.dumps({'ok':True,'workspaces':len(active)}))
   if (remoteConfigured) {
     await runSsh(
       sshBin,
-      sshHost,
+      sshTarget,
+      sshBaseArgs,
       'export PATH="$HOME/.local/bin:$PATH"; command -v paseo >/dev/null 2>&1 && paseo plugin reload paseo-host-desk >/dev/null 2>&1 || true',
     ).catch(() => {});
   }
