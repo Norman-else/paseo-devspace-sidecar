@@ -164,15 +164,12 @@ export function formatHostBranchBadge(
   if (!primaryBranch) return null;
 
   const extraCount = Math.max(0, ordered.length - 1);
-  const suffix = extraCount > 0 ? ` +${extraCount}` : "";
-  const maxBranchChars = Math.max(8, MAX_BADGE_CHARS - suffix.length);
-  const shortBranch =
-    primaryBranch.length > maxBranchChars ? `${primaryBranch.slice(0, maxBranchChars - 1)}…` : primaryBranch;
-  const label = `${shortBranch}${suffix}`;
+  const label =
+    primaryBranch.length > MAX_BADGE_CHARS ? `${primaryBranch.slice(0, MAX_BADGE_CHARS - 1)}…` : primaryBranch;
 
   const primarySameProject = !primary.repoName || matchesPaseoProject(primary.repoName, options);
   const primaryDisplay = primarySameProject ? primaryBranch : `${primary.repoName} · ${primaryBranch}`;
-  const fullLabel = extraCount > 0 ? `${primaryDisplay} (+${extraCount})` : primaryDisplay;
+  const fullLabel = primaryDisplay;
 
   const toneOf = (repo: HostRepoBranch, branchText: string): "info" | "success" =>
     repo.worktree || !/^(?:main|master)$/i.test(branchText) ? "info" : "success";

@@ -131,7 +131,7 @@ test("formatHostBranchBadge shows clean branch for matching project, preserves b
   assert.equal(detached?.tone, "info");
 });
 
-test("Rule 1 prioritizes the sidebar project repo, supersedes main checkout when worktree exists, dedupes roots, and formats +N with full hover list", () => {
+test("Rule 1 prioritizes the sidebar project repo, supersedes main checkout when worktree exists, dedupes roots, and shows only the primary branch in the list while keeping all repos in hover", () => {
   const ordered = orderHostReposForProject(
     [
       { hostWorkspaceId: "ws_conn_wt", branch: "fix/connector", repoName: "mercaso-connector", root: "/Users/alice/.devspace/worktrees/mc-1", sourceRoot: "/Users/alice/Infras/mercaso-connector", worktree: true },
@@ -161,7 +161,8 @@ test("Rule 1 prioritizes the sidebar project repo, supersedes main checkout when
     },
     { paseoProjectName: "Navi" },
   );
-  assert.equal(badge?.label, "feat/navi-worktree +2");
+  assert.equal(badge?.label, "feat/navi-worktree");
+  assert.equal(badge?.fullLabel, "feat/navi-worktree");
   assert.equal(badge?.extraCount, 2);
   assert.equal(badge?.tone, "info");
   assert.deepEqual(
@@ -319,8 +320,6 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
-      badgeLabel: "master",
-      badgeAccessibilityLabel: "Host branch: master",
       items: [{ branchLabel: "master", macPath: "~/PersonalRepos/Navi", worktree: false, tone: "success" }],
       colors,
     },
@@ -330,8 +329,6 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
-      badgeLabel: "feat/chat-reply-feedback +1",
-      badgeAccessibilityLabel: "Host branch: Navi · feat/chat-reply-feedback (+1)",
       items: [
         { branchLabel: "Navi · feat/chat-reply-feedback", macPath: "~/.devspace/worktrees/Navi-3e48aae1", worktree: true, tone: "info" },
         { branchLabel: "mercaso-connector · master", macPath: "~/Infras/mercaso-connector", worktree: false, tone: "success" },
