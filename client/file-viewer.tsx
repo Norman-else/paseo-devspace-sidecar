@@ -3,6 +3,7 @@ import { Platform, Pressable, Text, TextInput as NativeTextInput, View, type Fla
 import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Markdown, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { useHostRpc } from "./local-bridge";
 import { chunkForUpload, fileReadRpc, fileRevealRpc, fileWriteRpc, joinHostPath, type FileWriteResult } from "../shared/files";
 import { isMarkdownPath } from "../shared/file-links";
 import { codeTokens, syntaxPalette } from "../shared/syntax";
@@ -51,7 +52,7 @@ export function FileViewer({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t, translateBackend } = useMessages(), toast = useToast();
-  const readCall = useRpc(fileReadRpc), writeCall = useRpc(fileWriteRpc), revealCall = useRpc(fileRevealRpc);
+  const readCall = useHostRpc(fileReadRpc, hostId), writeCall = useHostRpc(fileWriteRpc, hostId), revealCall = useHostRpc(fileRevealRpc, hostId);
   const canPreview = isMarkdownPath(path) && typeof Markdown === "function";
   const [viewMode, setViewMode] = useState<"preview" | "source">(() => (canPreview && !highlight?.start ? "preview" : "source"));
   const [editing, setEditing] = useState<Editing | null>(null), [saving, setSaving] = useState(false), [conflict, setConflict] = useState(false), [revealing, setRevealing] = useState(false);

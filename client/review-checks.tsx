@@ -4,6 +4,7 @@ import { Spinner } from "./spinner";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ExternalLink, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useHostRpc } from "./local-bridge";
 import { checkDetailRpc } from "../shared/diff";
 import type { Checks } from "../shared/pull-request";
 import type { CheckDetail } from "../shared/review-details";
@@ -11,7 +12,7 @@ import type { Colors } from "./review-ui";
 import { useMessages } from "./messages";
 import { useCodeAppearance } from "./use-code-appearance";
 export function ReviewChecks({ workspaceId, number, headSha, checks, colors, onFeedback, maxHeight, compact = false }: { workspaceId: string; number: number; headSha: string; checks: Checks; colors: Colors; onFeedback(detail: CheckDetail): void; maxHeight?: number; compact?: boolean }) {
-  const { t } = useMessages(), call = useRpc(checkDetailRpc), typography = useCodeAppearance();
+  const { t } = useMessages(), call = useHostRpc(checkDetailRpc), typography = useCodeAppearance();
   const [selected, select] = useState("");
   const rank = { failed: 0, pending: 1, unknown: 2, passed: 3, skipped: 4 };
   const entries = [...checks.entries].sort((a, b) => rank[a.state] - rank[b.state]);

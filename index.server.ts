@@ -5,7 +5,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { gitStatusSchema } from "./shared/git-actions";
 import { fileListSchema, fileReadRpc, fileReadSchema, fileResolveResultSchema, fileResolveRpc, fileRevealResultSchema, fileRevealRpc, fileWriteResultSchema, fileWriteRpc, filesListRpc } from "./shared/files";
-import { loadSessionCatalog, publishTurnFiles, resolveFileTarget } from "./server/file-links";
+import { defaultStatLocal, loadSessionCatalog, publishTurnFiles, resolveFileTarget } from "./server/file-links";
+import { bridgeDispatchRpc, bridgeTaskBaselineRpc, sessionLocalStatRpc, sessionTimelineRpc } from "./shared/bridge-rpc";
 import { catalogRpc, gitStatusRpc, hasHostSession, fileRpc, fileResultSchema, pullRequestRpc, reviewRpc, reviewSchema, snapshotRpc, snapshotSchema, rankedWorkspaces, sessionWorkspaces, workspaceInspectionSchema, type BridgeRequest, type SessionTargetOptions } from "./shared/diff";
 import { pullRequestResultSchema } from "./shared/pull-request";
 import { loadConfig, saveConfig, configDirectory, normalizeConfiguredRoots, resolveConfiguredExtraRoots, type Config } from "./server/config";
@@ -135,6 +136,43 @@ export default function contribute(server: PluginServerContext) {
     const bridge = await getRuntime();
     try { await cleanup.observe(paseo, agent.id, agent.parentAgentId); } catch (error) { console.error("Cleanup association could not be updated:", error instanceof Error ? error.message : "unknown"); }
     try { await publishTurnFiles({ agentId: agent.id, paseoWorkspaceId: agent.workspaceId, turnId, request: bridge.request, paseo, targetOptions: bridge.targetOptions }); } catch (error) { console.error("Host Desk turn files could not be published:", error instanceof Error ? error.message : "unknown"); }
+  });
+
+  // In-window zero-config local bridge RPCs
+  server.handle(bridgeDispatchRpc, async (input) => {
+    const rt = await getRuntime();
+    if (rt.config.mode !== "local") {
+      throw new Error("Direct bridge dispatch is only available on a local project host.");
+    }
+    return rt.request(input);
+  });
+  server.handle(bridgeTaskBaselineRpc, async ({ agentId, workspaceId, headSha }) => {
+    return { baseSha: taskBaselines.recordIfMissing(agentId, workspaceId, headSha) };
+  });
+  server.handle(sessionTimelineRpc, async ({ agentId }, { paseo }) => {
+    const rt = await getRuntime();
+    const platform = normalizedPlatform();
+    const servers = [...(rt.config.desktopCommanderServers ?? [])];
+    try {
+      const timeline = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+      if (timeline.error) {
+        return { mode: rt.mode, platform, entries: [], desktopCommanderServers: servers, error: "Unable to read this session. Refresh and try again." };
+      }
+      const timelineAgent = (timeline as { agent?: { cwd?: string } | null }).agent;
+      const agentCwd = timelineAgent?.cwd ?? (await paseo.agents.ref(agentId).refresh().catch(() => null))?.agent?.cwd;
+      return {
+        mode: rt.mode,
+        platform,
+        entries: Array.isArray(timeline.entries) ? timeline.entries : [],
+        ...(agentCwd ? { agentCwd } : {}),
+        desktopCommanderServers: servers,
+      };
+    } catch {
+      return { mode: rt.mode, platform, entries: [], desktopCommanderServers: servers, error: "Unable to read this session. Refresh and try again." };
+    }
+  });
+  server.handle(sessionLocalStatRpc, async ({ path }) => {
+    return { kind: await defaultStatLocal(path) };
   });
 
   // Guided connection / pairing RPCs

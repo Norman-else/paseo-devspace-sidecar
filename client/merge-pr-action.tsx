@@ -4,6 +4,7 @@ import { Spinner } from "./spinner";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useHostRpc } from "./local-bridge";
 import { mergeOptionsRpc, mergePrRpc, mergeStatusRpc } from "../shared/diff";
 import type { MergeMethod, MergeOutcome } from "../shared/pr-merge";
 import { ReviewMenu } from "./review-menu";
@@ -14,7 +15,7 @@ const shortLabel = { merge: "mergeShortMerge", squash: "mergeShortSquash", rebas
 const reasons = { none: "mergePushedOnly", not_open: "mergeNotOpen", draft: "mergeDraft", permission: "mergeNoPermission", bypass_denied: "mergeBypassDenied", conflicts: "mergeConflicts", checking: "mergeChecking", requirements: "mergeRequirements", queue: "mergeQueueRequired", stacked: "mergeStacked", method: "mergeMethodUnavailable", stale: "mergeStale", busy: "mergeBusy", unavailable: "mergeUnavailable", github_failed: "mergeRejected", unknown: "mergeUnknown", review_loading: "mergeReviewLoading" } as const;
 export function MergePrAction({ workspaceId, repository, number, headSha, baseBranch, colors, compact, hostId, ready, onUpdated }: { workspaceId: string; repository: string; number: number; headSha: string; baseBranch: string; colors: Colors; compact: boolean; hostId: string; ready: boolean; onUpdated?(): void }) {
   const { t } = useMessages(), toast = useToast();
-  const optionsCall = useRpc(mergeOptionsRpc), mergeCall = useRpc(mergePrRpc), statusCall = useRpc(mergeStatusRpc);
+  const optionsCall = useHostRpc(mergeOptionsRpc, hostId), mergeCall = useHostRpc(mergePrRpc, hostId), statusCall = useHostRpc(mergeStatusRpc, hostId);
   const [selected, setSelected] = useState<MergeMethod>("squash"), [bypass, setBypass] = useState(false), [busy, setBusy] = useState(false), [operation, setOperation] = useState<MergeOutcome | null>(null);
   const sending = useRef(false), live = useRef(true), handled = useRef(new Set<string>()), updated = useRef(onUpdated); updated.current = onUpdated;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);

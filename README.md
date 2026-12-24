@@ -24,13 +24,21 @@ On the project host (Mac/Windows), the plugin starts an authenticated loopback b
 
 ## Connect a VPS
 
-### Guided UI (recommended — no scripts or daemon restart needed)
+### Zero-config Paseo Desktop direct bridge (default — zero setup)
 
-Install `paseo-host-desk` on both your local computer (Mac/Windows) and the VPS, then open **Settings → Connect Local Host**, Command Center → **Host Desk: Connect local host**, or `/host-connect`:
+When you run Paseo Desktop on the same Mac/Windows machine where your code lives and connect to a remote VPS running Claude (via **Desktop Commander** or **DevSpace**), simply install `paseo-host-desk` on **both** your local computer and the VPS:
 
-- **One-click auto-connect (Mac/Windows)**: Enter your VPS SSH alias (from `~/.ssh/config`) and click **Connect & keep tunnel alive** — installs a background reverse tunnel (or reuses DevSpace if detected), writes the VPS config over SSH stdin, and verifies the connection automatically.
-- **Manual pairing code**: Click **Copy pairing code** on your local computer, run the shown `ssh -R` command if needed, and paste the code on the VPS **Connect Local Host** page → **Save & test connection** (hot-reloads immediately without restarting Paseo).
-- **Custom Desktop Commander MCP aliases**: Editable directly in the same page (works in both `local` and `remote` modes).
+- **No SSH config, no private key, no reverse tunnel, no pairing code needed.**
+- The VPS plugin automatically bridges diff, file preview/edit, PR review, and clickable chat links directly to your local computer inside Paseo Desktop.
+
+### Cross-device / Mobile SSH or DevSpace tunnel (optional fallback)
+
+If you also access that VPS from **another computer or phone** (e.g. a Windows laptop or mobile device viewing your Mac's code through the VPS), open **Settings → Host Desk** (or `/host-connect`):
+
+- **One-click auto-connect (Mac/Windows)**: Enter your VPS address (`user@IP` or SSH alias) and optional private key (auto-detected or picked via Finder/Explorer) and click **One-click connect** — installs a background reverse tunnel (or reuses DevSpace if detected), writes the VPS config over SSH stdin, and verifies the connection automatically.
+- **Manual pairing code**: Click **Copy pairing code** on your local computer, run the shown `ssh -R` command if needed, and paste the code on the VPS **Host Desk** settings page → **Save & test connection** (hot-reloads immediately without restarting Paseo).
+- When a tunnel is configured, it is used first so cross-device access works seamlessly; if the tunnel drops while you're on Paseo Desktop locally, Host Desk automatically falls back to the in-window local bridge.
+- **Custom Desktop Commander MCP aliases**: Editable directly in **Advanced settings** on the same page.
 
 ### CLI Scripts (optional)
 

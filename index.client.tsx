@@ -9,6 +9,20 @@ import { createChatLinkAnchor } from "./client/chat-link-anchor";
 import { HostFilePanel } from "./client/file-panel";
 import { createTurnFilesRenderer } from "./client/turn-files";
 import { watchChatFileLinks, type InterceptedFileLink } from "./client/web";
+import {
+  clearHostRoleState,
+  registerLocalBridge,
+  resolveCatalogWithBridge,
+  resolveFileWithBridge,
+  sessionLocalStatRpc,
+  sessionTimelineRpc,
+  setCurrentBundleInstId,
+  setHostRoleState,
+  subscribeLocalBridgeRegistry,
+  updateLocalBridgeHostId,
+} from "./client/local-bridge";
+import { bridgeDispatchRpc, bridgeTaskBaselineRpc } from "./shared/bridge-rpc";
+import { connectStatusRpc } from "./shared/connect";
 import { catalogRpc } from "./shared/diff";
 import { HOST_FILE_PANEL_ID, hostFileParamsSchema, fileResolveRpc, turnFilesTimelineSchema } from "./shared/files";
 import { messages } from "./client/messages";
@@ -16,9 +30,14 @@ import { messages } from "./client/messages";
 export default function contribute(client: PluginClientContext) {
   const bindingStore = new HostBindingStore();
   const cleanups: Array<() => void> = [];
+  const instId = `hd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  setCurrentBundleInstId(instId);
   let ownHostId: string | null = null;
   const registerHostId = (hostId: string) => {
-    if (hostId) ownHostId = hostId;
+    if (hostId) {
+      ownHostId = hostId;
+      updateLocalBridgeHostId(instId, hostId);
+    }
   };
 
   // External timeline hosts (such as BetterSidechat) evaluate client bundles in a restricted
@@ -44,7 +63,6 @@ export default function contribute(client: PluginClientContext) {
     };
   }
 
-  const instId = `hd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const toasts = new Map<symbol, ToastApi>();
   const registerToast = (toast: ToastApi) => {
     const token = Symbol();
@@ -121,12 +139,19 @@ export default function contribute(client: PluginClientContext) {
     inFlightOpens.add(dedupeKey);
     void (async () => {
       try {
-        const resolved = await client.rpc(fileResolveRpc, {
-          ...(link.agentId ? { agentId: link.agentId } : {}),
-          rawTarget: link.rawHref,
-          decodeHref: !link.recognizedLink,
-          ...(link.baseWorkspaceId ? { baseWorkspaceId: link.baseWorkspaceId } : {}),
-          ...(link.basePath !== undefined ? { basePath: link.basePath } : {}),
+        const resolved = await resolveFileWithBridge({
+          args: {
+            ...(link.agentId ? { agentId: link.agentId } : {}),
+            rawTarget: link.rawHref,
+            decodeHref: !link.recognizedLink,
+            ...(link.baseWorkspaceId ? { baseWorkspaceId: link.baseWorkspaceId } : {}),
+            ...(link.basePath !== undefined ? { basePath: link.basePath } : {}),
+          },
+          instId,
+          hostId: ownHostId,
+          primaryResolve: (args) => client.rpc(fileResolveRpc, args),
+          fetchTimeline: (args) => client.rpc(sessionTimelineRpc, args),
+          statVpsLocal: (args) => client.rpc(sessionLocalStatRpc, args),
         });
         if (lifetime.signal.aborted) return;
         if (resolved.status === "found") {
@@ -211,7 +236,13 @@ export default function contribute(client: PluginClientContext) {
     checking.add(agentId);
     checkedAt.set(agentId, Date.now());
     try {
-      const context = await client.rpc(catalogRpc, { agentId });
+      const context = await resolveCatalogWithBridge({
+        agentId,
+        instId,
+        hostId: ownHostId,
+        primaryCatalog: (args) => client.rpc(catalogRpc, args),
+        fetchTimeline: (args) => client.rpc(sessionTimelineRpc, args),
+      });
       if (lifetime.signal.aborted || agents.get(agentId)?.workspaceId !== workspaceId) return;
       if (context.inferenceError) return;
       const roots = [
@@ -260,6 +291,48 @@ export default function contribute(client: PluginClientContext) {
     const needsCatalog = !current?.catalogSynced || !current.hasHostSession;
     void register(agent, needsCatalog && activityChanged);
   };
+  // Detect this host's role and publish local Mac/Windows bridge into this Paseo window so
+  // remote VPS sessions work with zero SSH/tunnel setup whenever Paseo runs on the project computer.
+  let unregisterLocalBridge: (() => void) | null = null;
+  const syncHostRole = () => {
+    if (lifetime.signal.aborted) return;
+    void client.rpc(connectStatusRpc, {}).then((status) => {
+      if (lifetime.signal.aborted) return;
+      setHostRoleState(instId, ownHostId, { mode: status.mode, platform: status.platform, hostname: status.hostname });
+      if (status.mode === "local" && status.bridgeRunning && status.platform !== "linux") {
+        if (!unregisterLocalBridge) {
+          unregisterLocalBridge = registerLocalBridge({
+            instId,
+            hostId: ownHostId,
+            hostname: status.hostname,
+            platform: status.platform,
+            dispatch: (req) => client.rpc(bridgeDispatchRpc, req),
+            recordBaseline: async (agentId, workspaceId, headSha) =>
+              (await client.rpc(bridgeTaskBaselineRpc, { agentId, workspaceId, headSha })).baseSha,
+            invokeRpc: (contract, input) => client.rpc(contract, input),
+          });
+        }
+      } else if (unregisterLocalBridge) {
+        unregisterLocalBridge();
+        unregisterLocalBridge = null;
+      }
+    }).catch(() => {});
+  };
+  syncHostRole();
+  const unsubBridge = subscribeLocalBridgeRegistry(() => {
+    if (lifetime.signal.aborted) return;
+    for (const agent of agents.values()) {
+      const current = bindingStore.get(agent.id);
+      if (!current?.hasDeskWorkspace) void register(agent, true);
+    }
+  });
+  cleanups.push(() => {
+    unsubBridge();
+    unregisterLocalBridge?.();
+    unregisterLocalBridge = null;
+    clearHostRoleState(instId);
+  });
+
   const poll = setInterval(() => { for (const agent of agents.values()) void register(agent); }, 15000);
   void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {
     subscription.subscribe({

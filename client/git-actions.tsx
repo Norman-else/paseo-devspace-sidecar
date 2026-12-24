@@ -4,6 +4,7 @@ import { Spinner } from "./spinner";
 import { useQuery } from "@tanstack/react-query";
 import { useAgent, useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useHostRpc } from "./local-bridge";
 import { gitStatusRpc, isWorktree, type Workspace } from "../shared/diff";
 import { gitActionPrompt, isDirectAction, planGitActions, type GitAction, type GitPlan, type PrPresence } from "../shared/git-actions";
 import type { FeedbackDraft } from "./feedback-composer";
@@ -26,7 +27,7 @@ export function useGitActions({ workspace, agentId, pr, openPr, revision, hostId
   onDraft(draft: FeedbackDraft): void; onAgentFinished(): void; onChoose?(direct: boolean): void;
 }): GitActionsState | null {
   const { t } = useMessages();
-  const statusCall = useRpc(gitStatusRpc);
+  const statusCall = useHostRpc(gitStatusRpc, hostId);
   const status = useQuery({ queryKey: ["host-desk-git-status", hostId, workspace?.id, workspace?.branch, revision], queryFn: () => statusCall({ workspaceId: workspace!.id }), enabled: !!workspace, refetchInterval: 10000, retry: false, placeholderData: (previous) => previous });
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const busy = agentStatus === "running" || agentStatus === "initializing";

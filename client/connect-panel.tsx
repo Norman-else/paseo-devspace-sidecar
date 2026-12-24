@@ -18,6 +18,7 @@ import {
   suggestedEndpointForBundle,
   type SourceHealth,
 } from "../shared/connect";
+import { setHostRoleStateForCurrentBundle, usePeerLocalBridge } from "./local-bridge";
 import { useMessages } from "./messages";
 import { Spinner } from "./spinner";
 import type { Colors } from "./review-ui";
@@ -170,6 +171,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const status = statusQuery.data;
   // Remote VPS view when already in remote mode, or on Linux (typical VPS before first pairing).
   const isVpsSide = status?.mode === "remote" || status?.platform === "linux";
+  const peerLocalBridge = usePeerLocalBridge(host.id);
 
   const keysQuery = useQuery({
     queryKey: ["host-desk-connect-keys", host.id],
@@ -214,10 +216,12 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const [savingServers, setSavingServers] = useState(false);
 
   useEffect(() => {
-    if (status && !serversDirty) {
+    if (!status) return;
+    setHostRoleStateForCurrentBundle(host.id, { mode: status.mode, platform: status.platform, hostname: status.hostname });
+    if (!serversDirty) {
       setServersInput(status.desktopCommanderServers.join(", "));
     }
-  }, [status, serversDirty]);
+  }, [host.id, status, serversDirty]);
 
   // Auto-check connection health once on open when in remote mode so the user immediately sees green/red status.
   useEffect(() => {
@@ -428,7 +432,8 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const remoteStatuses = status?.mode === "remote" ? status.sources.map((s) => healthByEndpoint[s.endpoint]) : [];
   const allRemoteOk = status?.mode === "remote" && status.sources.length > 0 && remoteStatuses.every((h) => h?.ok === true);
   const anyRemoteFailed = status?.mode === "remote" && remoteStatuses.some((h) => h && !h.ok);
-  const shouldShowRemoteForm = isVpsSide && (status?.mode !== "remote" || showAddRemoteForm);
+  const hasDirectDesktopBridge = isVpsSide && status?.mode !== "remote" && Boolean(peerLocalBridge);
+  const shouldShowRemoteForm = isVpsSide && ((!hasDirectDesktopBridge && status?.mode !== "remote") || showAddRemoteForm);
   const hasLocalTunnels = !isVpsSide && (status?.localTunnels?.length ?? 0) > 0;
   const shouldShowLocalVpsForm = !isVpsSide && (!hasLocalTunnels || showConnectVpsForm);
 
@@ -453,33 +458,37 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       ) : isVpsSide ? (
         <>
           {/* 1. VPS Connection Status Summary */}
-          <Card colors={colors} highlight={allRemoteOk ? "ok" : anyRemoteFailed ? "danger" : undefined}>
+          <Card colors={colors} highlight={allRemoteOk || hasDirectDesktopBridge ? "ok" : anyRemoteFailed ? "danger" : undefined}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Icon
-                name={status.mode !== "remote" ? "Unplug" : testing ? "RefreshCw" : allRemoteOk ? "CircleCheck" : anyRemoteFailed ? "CircleAlert" : "Link"}
+                name={hasDirectDesktopBridge ? "CircleCheck" : status.mode !== "remote" ? "Unplug" : testing ? "RefreshCw" : allRemoteOk ? "CircleCheck" : anyRemoteFailed ? "CircleAlert" : "Link"}
                 size={18}
-                color={status.mode !== "remote" ? colors.statusWarning : allRemoteOk ? colors.statusSuccess : anyRemoteFailed ? colors.statusDanger : colors.foregroundMuted}
+                color={hasDirectDesktopBridge ? colors.statusSuccess : status.mode !== "remote" ? colors.statusWarning : allRemoteOk ? colors.statusSuccess : anyRemoteFailed ? colors.statusDanger : colors.foregroundMuted}
               />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
-                  {status.mode !== "remote"
-                    ? t("connectVpsUnpairedTitle")
-                    : testing
-                      ? t("connectChecking")
-                      : allRemoteOk
-                        ? t("connectVpsConnectedTitle")
-                        : anyRemoteFailed
-                          ? t("connectVpsOfflineTitle")
-                          : t("connectVpsConfiguredTitle")}
+                  {hasDirectDesktopBridge
+                    ? t("connectVpsDirectTitle", { host: peerLocalBridge!.hostname })
+                    : status.mode !== "remote"
+                      ? t("connectVpsUnpairedTitle")
+                      : testing
+                        ? t("connectChecking")
+                        : allRemoteOk
+                          ? t("connectVpsConnectedTitle")
+                          : anyRemoteFailed
+                            ? t("connectVpsOfflineTitle")
+                            : t("connectVpsConfiguredTitle")}
                 </Text>
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-                  {status.mode !== "remote"
-                    ? t("connectVpsUnpairedHelp")
-                    : allRemoteOk
-                      ? t("connectVpsConnectedHelp")
-                      : anyRemoteFailed
-                        ? t("connectVpsOfflineHelp")
-                        : t("connectVpsConfiguredHelp")}
+                  {hasDirectDesktopBridge
+                    ? t("connectVpsDirectHelp")
+                    : status.mode !== "remote"
+                      ? t("connectVpsUnpairedHelp")
+                      : allRemoteOk
+                        ? t("connectVpsConnectedHelp")
+                        : anyRemoteFailed
+                          ? t("connectVpsOfflineHelp")
+                          : t("connectVpsConfiguredHelp")}
                 </Text>
               </View>
               {status.mode === "remote" ? (
@@ -515,10 +524,10 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
               </View>
             ) : null}
 
-            {status.mode === "remote" ? (
+            {status.mode === "remote" || hasDirectDesktopBridge ? (
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 <Button
-                  label={showAddRemoteForm ? t("connectHideForm") : t("connectAddOrReplace")}
+                  label={showAddRemoteForm ? t("connectHideForm") : hasDirectDesktopBridge ? t("connectAddTunnelForCrossDevice") : t("connectAddOrReplace")}
                   icon={showAddRemoteForm ? "ChevronUp" : "Plus"}
                   colors={colors}
                   compact

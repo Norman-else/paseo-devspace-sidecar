@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import type { Workspace } from "../shared/diff";
+import { useHostRpc } from "./local-bridge";
 import { fileRevealRpc, filesListRpc, joinHostPath, type FileEntry } from "../shared/files";
 import { FileTypeIcon } from "./file-icon";
 import { FileViewer, type FileMarkdownScope } from "./file-viewer";
@@ -43,8 +44,8 @@ export function FileBrowser({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t, translateBackend } = useMessages(), toast = useToast();
-  const listCall = useRpc(filesListRpc);
-  const revealCall = useRpc(fileRevealRpc);
+  const listCall = useHostRpc(filesListRpc, hostId);
+  const revealCall = useHostRpc(fileRevealRpc, hostId);
   const [revealing, setRevealing] = useState(false);
   const dirtyRef = useRef(false);
   const handleDirtyChange = useCallback((nextDirty: boolean) => {

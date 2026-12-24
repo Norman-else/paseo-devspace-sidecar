@@ -27,6 +27,7 @@ import { useStickyFileHeader } from "./use-sticky-file-header";
 import { Discussions, InlineDiscussion } from "./review-discussions";
 import { FeedbackComposer, type FeedbackDraft } from "./feedback-composer";
 import { GitActionButton, useGitActions } from "./git-actions";
+import { resolveCatalogWithBridge, sessionTimelineRpc, useHostRpc, usePeerLocalBridge } from "./local-bridge";
 import { HOST_CONNECT_PANEL_ID } from "../shared/connect";
 import { HOST_FILE_PANEL_ID } from "../shared/files";
 import { FileBrowser } from "./file-browser";
@@ -66,8 +67,22 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
   const codePalette = useMemo(() => codeReviewPalette(colors.surface0), [colors.surface0]);
   const reviewColors = useMemo(() => codePalette.dark ? { ...colors, surface0: codePalette.background, surface1: codePalette.header, surface2: codePalette.hover, border: codePalette.border, foregroundMuted: "#a0a0a0" } : colors, [colors, codePalette]);
   useEffect(() => installSelectionCursor(colors.foreground, codePalette.background), [colors.foreground, codePalette.background]);
-  const catalogCall = useRpc(catalogRpc), snapshotCall = useRpc(snapshotRpc), reviewCall = useRpc(reviewRpc), fileCall = useRpc(fileRpc), prCall = useRpc(pullRequestRpc), threadsCall = useRpc(threadsRpc), contextCall = useRpc(contextRpc), checkpointCall = useRpc(checkpointRpc);
-  const catalog = useQuery({ queryKey: ["host-desk-context-v3", host.id, params.agentId, state.workspaceId], queryFn: () => catalogCall({ agentId: params.agentId, pinnedWorkspaceId: state.workspaceId }), refetchInterval: 15000, retry: false });
+  const peerBridge = usePeerLocalBridge(host.id);
+  const catalogCall = useRpc(catalogRpc), timelineCall = useRpc(sessionTimelineRpc);
+  const snapshotCall = useHostRpc(snapshotRpc, host.id), reviewCall = useHostRpc(reviewRpc, host.id), fileCall = useHostRpc(fileRpc, host.id), prCall = useHostRpc(pullRequestRpc, host.id), threadsCall = useHostRpc(threadsRpc, host.id), contextCall = useHostRpc(contextRpc, host.id), checkpointCall = useHostRpc(checkpointRpc, host.id);
+  const catalog = useQuery({
+    queryKey: ["host-desk-context-v3", host.id, params.agentId, state.workspaceId, peerBridge?.instId ?? ""],
+    queryFn: () => resolveCatalogWithBridge({
+      agentId: params.agentId,
+      pinnedWorkspaceId: state.workspaceId,
+      instId,
+      hostId: host.id,
+      primaryCatalog: catalogCall,
+      fetchTimeline: timelineCall,
+    }),
+    refetchInterval: 15000,
+    retry: false,
+  });
   const [rejected, setRejected] = useState<{ id: string; reason: WorkspaceEmptyReason; at: number } | null>(null);
   const rejectedReason = rejected?.id === catalog.data?.workspace?.id && rejected && catalog.dataUpdatedAt <= rejected.at ? rejected.reason : undefined;
   const bound = rejectedReason ? null : catalog.data?.workspace;
