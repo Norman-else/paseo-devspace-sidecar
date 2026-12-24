@@ -21,7 +21,7 @@ export function ReviewMenu({ title, label, icon, options, colors, touch, width =
         {label ? <><Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: 12, lineHeight: 18, fontWeight: "500" }}>{label}</Text><Icon name="ChevronDown" size={13} color={colors.foregroundMuted} /></> : <Icon name={icon ?? "Ellipsis"} size={16} color={open ? colors.foreground : colors.foregroundMuted} />}
       </View>}
     </Pressable>}
-    {open && !sheet ? <View role="dialog" accessibilityLabel={title} testID="devspace-review-menu" style={{ position: "absolute", top: "100%", ...(align === "right" ? { right: 0 } : { left: 0 }), width: Math.max(120, Math.min(width, windowWidth - 24)), paddingTop: 6, zIndex: 10 }}>
+    {open && !sheet ? <View role="dialog" accessibilityLabel={title} testID="host-desk-review-menu" style={{ position: "absolute", top: "100%", ...(align === "right" ? { right: 0 } : { left: 0 }), width: Math.max(120, Math.min(width, windowWidth - 24)), paddingTop: 6, zIndex: 10 }}>
       <View style={{ padding: 4, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border, borderRadius: 6, boxShadow: "0 6px 20px rgba(0,0,0,0.22)", overflow: "hidden" }}><ScrollView style={{ maxHeight: Math.max(120, Math.min(360, windowHeight - 120)) }}>{choices}{footer}</ScrollView></View>
     </View> : null}
     <Modal title={title} open={open && sheet} onOpenChange={(value) => { if (!value) close(); }}><Modal.Content contentContainerStyle={{ padding: 8, gap: 0 }}>{choices}{footer}</Modal.Content></Modal>

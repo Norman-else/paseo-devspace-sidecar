@@ -14,7 +14,7 @@ test("a batch prompt numbers every comment and asks for fix, commit, push and a 
     { author: "alice", body: "Please rename", url: "https://github.com/o/r/pull/74#discussion_2", createdAt: "x" },
     { author: "bob", body: "Agreed", url: "https://github.com/o/r/pull/74#discussion_3", createdAt: "y" },
   ] })], context);
-  assert.match(prompt, /^\[DevSpace Desk\] Address 2 review comments on PR #74 \(PSOS-6411 → master\)\./);
+  assert.match(prompt, /^\[Host Desk\] Address 2 review comments on PR #74 \(PSOS-6411 → master\)\./);
   assert.match(prompt, /workspace_id: ws_abc \(worktree at \/u\/\.devspace\/worktrees\/Navi-1\)/);
   assert.match(prompt, /### Comment 1: agent\/graph\/chat\.py:321 \(unresolved\)/);
   assert.match(prompt, /### Comment 2: agent\/run\.py:470-480 \(unresolved, outdated/);

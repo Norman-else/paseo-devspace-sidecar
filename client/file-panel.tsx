@@ -4,13 +4,13 @@ import { useAgent, useWorkspaceLayout, type PluginWorkspacePanelProps } from "@g
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import type { Workspace } from "../shared/diff";
-import { DEVSPACE_FILE_PANEL_ID, type devspaceFileParamsSchema } from "../shared/files";
+import { HOST_FILE_PANEL_ID, type hostFileParamsSchema } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import { FileViewer } from "./file-viewer";
 import { dirPanelRootName, dirPanelTitle, nextDirNavOnParams } from "./file-viewer-state";
 import { useMessages } from "./messages";
 
-export function DevSpaceFilePanel({
+export function HostFilePanel({
   params,
   revision,
   tab,
@@ -21,7 +21,7 @@ export function DevSpaceFilePanel({
   instId,
   registerToast,
   registerHostId,
-}: PluginWorkspacePanelProps<z.output<typeof devspaceFileParamsSchema>> & {
+}: PluginWorkspacePanelProps<z.output<typeof hostFileParamsSchema>> & {
   instId: string;
   registerToast?: (toast: ToastApi) => () => void;
   registerHostId?: (hostId: string) => void;
@@ -115,7 +115,7 @@ export function DevSpaceFilePanel({
           try {
             workspaceLayout.open(
               {
-                panelId: DEVSPACE_FILE_PANEL_ID,
+                panelId: HOST_FILE_PANEL_ID,
                 params: {
                   ...(params.agentId ? { agentId: params.agentId } : {}),
                   workspaceId: params.workspaceId,
@@ -129,7 +129,7 @@ export function DevSpaceFilePanel({
               { placement: { type: "beside" } },
             );
           } catch (error) {
-            console.error("[DevSpace Diff] Failed to open file tab from directory browser:", filePath, error);
+            console.error("[Host Desk] Failed to open file tab from directory browser:", filePath, error);
             toast.error(t("fileResolveFailed", { path: filePath }));
           }
         }}

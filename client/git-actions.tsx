@@ -27,7 +27,7 @@ export function useGitActions({ workspace, agentId, pr, openPr, revision, hostId
 }): GitActionsState | null {
   const { t } = useMessages();
   const statusCall = useRpc(gitStatusRpc);
-  const status = useQuery({ queryKey: ["devspace-git-status", hostId, workspace?.id, workspace?.branch, revision], queryFn: () => statusCall({ workspaceId: workspace!.id }), enabled: !!workspace, refetchInterval: 10000, retry: false, placeholderData: (previous) => previous });
+  const status = useQuery({ queryKey: ["host-desk-git-status", hostId, workspace?.id, workspace?.branch, revision], queryFn: () => statusCall({ workspaceId: workspace!.id }), enabled: !!workspace, refetchInterval: 10000, retry: false, placeholderData: (previous) => previous });
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const busy = agentStatus === "running" || agentStatus === "initializing";
   // When the agent finishes a turn it may have committed, pushed or opened a PR: re-read Git and GitHub.
@@ -70,7 +70,7 @@ export function GitActionButton({ state, colors, compact, variant }: { state: Gi
   const foreground = busy ? colors.foregroundMuted : primary ? colors.accentForeground : colors.foreground;
   const background = primary ? colors.accent : hover ? colors.surface2 : "transparent", border = primary ? colors.accent : colors.border;
   const height = compact ? 32 : 28, split = plan.alternatives.length > 0, hint = busy ? t("gitAgentBusy") : t(helps[plan.primary], { branch: base });
-  return <View testID="devspace-git-action" style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, zIndex: 20 }}>
+  return <View testID="host-desk-git-action" style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, zIndex: 20 }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t(labels[plan.primary], { branch: base })} accessibilityHint={hint} accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => state.start(plan.primary)}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)} style={{ minHeight: compact ? 44 : 28, justifyContent: "center" }}>
       {({ pressed }) => <View style={{ height, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: border, backgroundColor: background, opacity: pressed ? 0.75 : busy ? 0.7 : 1,

@@ -34,7 +34,7 @@ export function sshArguments(config) {
 }
 export function remoteProjectPath(home) {
   if (!posix.isAbsolute(home) || /[\r\n\0]/.test(home)) throw new Error("The VPS must report an absolute Linux home directory.");
-  return posix.join(home, "PersonalRepos", "paseo-devspace-sidecar");
+  return posix.join(home, "PersonalRepos", "paseo-host-desk");
 }
 export const shellQuote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
 export function quoteWindowsArgument(value) {
@@ -64,7 +64,7 @@ home=pathlib.Path.home()
 daemon=home/'.paseo'/'config.json'
 if not daemon.is_file() or not json.load(open(daemon)).get('pluginsEnabled',False):
  raise RuntimeError('Enable plugins in Paseo on this VPS before connecting the sidecar.')
-directory=home/'.config'/'paseo-devspace-sidecar'
+directory=home/'.config'/'paseo-host-desk'
 path=directory/'config.json'
 data=json.load(open(path)) if path.is_file() else None
 source=incoming['source']
@@ -94,7 +94,7 @@ try:
  os.replace(temp,path)
 finally:
  if os.path.exists(temp): os.unlink(temp)
-root=home/'PersonalRepos'/'paseo-devspace-sidecar'
+root=home/'PersonalRepos'/'paseo-host-desk'
 root.mkdir(parents=True,exist_ok=True)
 print(str(root))
 `;

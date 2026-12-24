@@ -13,7 +13,7 @@ export function CleanupDialog({ open, onClose, agentId, workspaceId, prNumber, r
   const { t } = useMessages(), previewCall = useRpc(cleanupPreviewRpc), execute = useRpc(cleanupExecuteRpc), status = useRpc(cleanupStatusRpc);
   const [archive, setArchive] = useState(true), [acknowledge, setAcknowledge] = useState(false), [busy, setBusy] = useState(false), [result, setResult] = useState<CleanupResult | undefined>(receipt), [error, setError] = useState(''), [uncertain, setUncertain] = useState(false);
   useEffect(() => { if (receipt) setResult(receipt); }, [receipt]);
-  const preview = useQuery({ queryKey: ['devspace-cleanup-preview', agentId, workspaceId, prNumber], queryFn: () => previewCall({ agentId, workspaceId: workspaceId!, prNumber }), enabled: open && !!workspaceId && !result, retry: false, staleTime: 0 });
+  const preview = useQuery({ queryKey: ['host-cleanup-preview', agentId, workspaceId, prNumber], queryFn: () => previewCall({ agentId, workspaceId: workspaceId!, prNumber }), enabled: open && !!workspaceId && !result, retry: false, staleTime: 0 });
   const plan = preview.data;
   useEffect(() => { setArchive(plan?.archiveAllowed ?? false); setAcknowledge(false); setError(''); }, [plan?.planId]);
   useEffect(() => {

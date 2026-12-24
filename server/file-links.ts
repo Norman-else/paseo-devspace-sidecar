@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { devspaceWorkspaceIds, rankedWorkspaces, workspaceSchema, type BridgeRequest, type Workspace } from "../shared/diff";
+import { desktopCommanderPaths, hasHostSession, rankedWorkspaces, workspaceSchema, type BridgeRequest, type SessionTargetOptions, type Workspace } from "../shared/diff";
 import { extractMentionedFileTargets, parseFileTarget, type ParsedFileTarget } from "../shared/file-links";
 import {
   fileFindResultSchema,
@@ -225,10 +225,10 @@ async function resolveBareFilenameFromTimeline(input: {
 
   const activeById = new Map(input.active.map((ws) => [ws.id, ws]));
 
-  // 1. Prefer verified `devspace-files` timeline items (newest turn first).
+  // 1. Prefer verified `host-files` timeline items (newest turn first).
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i]?.item;
-    if (item?.type !== "plugin" || item.kind !== "devspace-files" || !Array.isArray(item.data?.files)) continue;
+    if (item?.type !== "plugin" || item.kind !== "host-files" || !Array.isArray(item.data?.files)) continue;
     const matches = new Map<string, { workspace: Workspace; path: string }>();
     for (const file of item.data.files) {
       if (typeof file?.workspaceId !== "string" || typeof file?.path !== "string") continue;
@@ -380,6 +380,25 @@ async function resolveBareFilenameFromWorkspaces(input: {
   return null;
 }
 
+export async function loadSessionCatalog(
+  request: BridgeCaller,
+  timeline: unknown,
+  targetOptions?: SessionTargetOptions,
+): Promise<Workspace[]> {
+  const catalog = z.array(workspaceSchema).parse(await request({ op: "catalog" }));
+  const dcPaths = timeline ? desktopCommanderPaths(timeline, targetOptions) : [];
+  if (!dcPaths.length) return catalog;
+  try {
+    const registered = z.array(workspaceSchema).parse(await request({ op: "register-paths", paths: dcPaths }));
+    if (!registered.length) return catalog;
+    const byId = new Map(catalog.map((ws) => [ws.id, ws]));
+    for (const ws of registered) byId.set(ws.id, ws);
+    return [...byId.values()];
+  } catch (error) {
+    if (isLegacyStatUnsupportedError(error)) return catalog;
+    throw error;
+  }
+}
 function lineFields(parsed: ParsedFileTarget): { lineStart?: number; lineEnd?: number } {
   const out: { lineStart?: number; lineEnd?: number } = {};
   if (parsed.lineStart !== undefined) out.lineStart = parsed.lineStart;
@@ -398,16 +417,28 @@ export async function resolveFileTarget(input: {
   request: BridgeCaller;
   paseo: PluginHandlerContext["paseo"];
   statLocal?: LocalStatFn;
+  targetOptions?: SessionTargetOptions;
 }): Promise<FileResolveResult> {
   const parsed = parseFileTarget(input.rawTarget, { decodeHref: input.decodeHref });
   if (!parsed) return { status: "not_found" };
   const lines = lineFields(parsed);
   const statLocal = input.statLocal ?? defaultStatLocal;
 
-  const catalog = z.array(workspaceSchema).parse(await input.request({ op: "catalog" }));
+  let timeline: unknown = null;
+  if (input.agentId && !input.baseWorkspaceId) {
+    try {
+      timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
+    } catch {
+      timeline = null;
+    }
+  }
+
+  const catalog = input.baseWorkspaceId
+    ? z.array(workspaceSchema).parse(await input.request({ op: "catalog" }))
+    : await loadSessionCatalog(input.request, timeline, input.targetOptions);
   const active = catalog.filter((w) => !w.missing);
 
-  // 1. Explicit base workspace (e.g., relative link clicked inside an open DevSpace Markdown preview)
+  // 1. Explicit base workspace (e.g., relative link clicked inside an open Host File Markdown preview)
   if (input.baseWorkspaceId && !parsed.absolute) {
     const baseWs = active.find((w) => w.id === input.baseWorkspaceId);
     if (!baseWs) return { status: "outside_workspace" };
@@ -437,16 +468,7 @@ export async function resolveFileTarget(input: {
     return { status: "not_found" };
   }
 
-  let timeline: unknown = null;
-  if (input.agentId) {
-    try {
-      timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
-    } catch {
-      timeline = null;
-    }
-  }
-
-  const ranked = timeline ? rankedWorkspaces(timeline, active, input.pinnedWorkspaceId) : [];
+  const ranked = timeline ? rankedWorkspaces(timeline, active, input.pinnedWorkspaceId, input.targetOptions) : [];
   const sessionIds = new Set(ranked.map((w) => w.id));
 
   // 2. Absolute path
@@ -511,7 +533,7 @@ export async function resolveFileTarget(input: {
     }
   }
 
-  // 3b. Bare filename fallback: first check session devspace-files/messages, then search bound workspaces via files-find.
+  // 3b. Bare filename fallback: first check session host-files/messages, then search bound workspaces via files-find.
   if (!parsed.path.includes("/") && timeline) {
     const fromTimeline = await resolveBareFilenameFromTimeline({
       bareName: parsed.path,
@@ -575,10 +597,11 @@ export async function publishTurnFiles(input: {
   turnId?: string | null;
   request: BridgeCaller;
   paseo: PluginHandlerContext["paseo"];
+  targetOptions?: SessionTargetOptions;
 }): Promise<number> {
   const timeline = await input.paseo.agents.ref(input.agentId).timeline.refetch({ direction: "tail", limit: 200 });
   if (!timeline || timeline.error) return 0;
-  if (!devspaceWorkspaceIds(timeline).length) return 0;
+  if (!hasHostSession(timeline, input.targetOptions)) return 0;
 
   const entries = (Array.isArray(timeline.entries) ? timeline.entries : []) as TimelineEntryLike[];
   const turnEntries = selectTurnEntries(entries, input.turnId);
@@ -592,11 +615,11 @@ export async function publishTurnFiles(input: {
   const mentioned = extractMentionedFileTargets(assistantMessages.map((m) => m.text).join("\n\n"), 24);
   if (!mentioned.length) return 0;
 
-  const catalog = z.array(workspaceSchema).parse(await input.request({ op: "catalog" }));
+  const catalog = await loadSessionCatalog(input.request, timeline, input.targetOptions);
   const active = catalog.filter((w) => !w.missing);
   if (!active.length) return 0;
 
-  const ranked = rankedWorkspaces(timeline, active).slice(0, 4);
+  const ranked = rankedWorkspaces(timeline, active, undefined, input.targetOptions).slice(0, 4);
   const sessionIds = new Set(ranked.map((w) => w.id));
 
   type Probe = { workspace: Workspace; path: string };
@@ -676,8 +699,8 @@ export async function publishTurnFiles(input: {
 
   await input.paseo.agents.ref(input.agentId).timeline.append({
     type: "plugin",
-    id: `devspace-files:${turnKey}`,
-    kind: "devspace-files",
+    id: `host-files:${turnKey}`,
+    kind: "host-files",
     version: 1,
     data: payload,
   });

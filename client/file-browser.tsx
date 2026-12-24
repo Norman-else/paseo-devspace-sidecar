@@ -53,7 +53,7 @@ export function FileBrowser({
   }, [onDirtyChange]);
 
   const list = useQuery({
-    queryKey: ["devspace-files-list", hostId, workspace.id, dir],
+    queryKey: ["host-files-list", hostId, workspace.id, dir],
     queryFn: () => listCall({ workspaceId: workspace.id, path: dir }),
     staleTime: 5000,
     retry: false,
@@ -165,7 +165,7 @@ export function FileBrowser({
   );
 
   return (
-    <View testID="devspace-files" style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: colors.surface0 }}>
+    <View testID="host-files" style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: colors.surface0 }}>
       {wide ? <>{listPane}{viewer}</> : file ? viewer : listPane}
     </View>
   );

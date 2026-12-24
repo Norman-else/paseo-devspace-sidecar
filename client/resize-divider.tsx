@@ -27,7 +27,7 @@ export function ResizeDivider({ width, min, max, colors, onResize, onCommit }: {
     if (current) props.current.onCommit(current.width);
   };
   return <View
-    testID="devspace-file-index-divider"
+    testID="host-file-index-divider"
     accessible accessibilityRole="adjustable" accessibilityLabel={t("resizeIndex")} accessibilityHint={t("resizeHint")}
     accessibilityValue={{ min, max, now: Math.round(width), text: t("pixels", { width: Math.round(width) }) }}
     accessibilityActions={[{ name: "increment", label: t("widenIndex") }, { name: "decrement", label: t("narrowIndex") }]}

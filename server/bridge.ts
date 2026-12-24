@@ -33,7 +33,7 @@ export async function startBridge(config: Extract<Config, { mode: "local" }>, lo
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.port, "127.0.0.1", resolve); });
-  console.log(`DevSpace Diff bridge listening on 127.0.0.1:${config.port}`);
+  console.log(`Host Desk bridge listening on 127.0.0.1:${config.port}`);
   return server;
 }
 
@@ -56,7 +56,7 @@ export async function remoteRequest(config: RemoteSource & { mode?: "remote" }, 
     return value;
   } catch (error) {
     if (error instanceof TypeError || (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))) {
-      throw new Error("Cannot reach the project host's diff bridge. Check its Paseo plugin and DevSpace connection.");
+      throw new Error("Cannot reach the project host's Host Desk bridge. Check its Paseo plugin and connection.");
     }
     throw error;
   } finally { clearTimeout(timeout); }

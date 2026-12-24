@@ -24,7 +24,7 @@ export class RemoteSources {
       const available = results.filter((result) => result.status === "fulfilled");
       if (!available.length) {
         if (this.lastGood && Date.now() - this.lastGood.at < STALE_CATALOG_MS) return this.lastGood.workspaces;
-        throw new Error("Cannot reach the project host's diff bridge. Check its Paseo plugin and DevSpace connection.");
+        throw new Error("Cannot reach the project host's diff bridge. Check its Paseo plugin and host bridge connection.");
       }
       const workspaces = new Map<string, Workspace>(), routes = new Map<string, RemoteSource>(), conflicts = new Set<string>();
       for (const result of available) {
@@ -42,14 +42,39 @@ export class RemoteSources {
     this.listing = load().finally(() => { this.listing = null; });
     return this.listing;
   }
+  private async registerPaths(paths: string[]): Promise<Workspace[]> {
+    const results = await Promise.allSettled(
+      this.sources.map(async (source) => ({
+        source,
+        workspaces: z.array(workspaceSchema).parse(await remoteRequest(source, { op: "register-paths", paths }, CATALOG_TIMEOUT_MS)),
+      })),
+    );
+    const merged = new Map<string, Workspace>();
+    for (const result of results) {
+      if (result.status !== "fulfilled") continue;
+      for (const workspace of result.value.workspaces) {
+        const existing = this.routes.get(workspace.id);
+        if (existing && existing.endpoint !== result.value.source.endpoint) {
+          this.conflicts.add(workspace.id);
+          merged.delete(workspace.id);
+          continue;
+        }
+        if (this.conflicts.has(workspace.id)) continue;
+        this.routes.set(workspace.id, result.value.source);
+        merged.set(workspace.id, workspace);
+      }
+    }
+    return [...merged.values()];
+  }
   async request(input: BridgeRequest): Promise<unknown> {
     if (input.op === "catalog") return this.catalog();
+    if (input.op === "register-paths") return this.registerPaths(input.paths);
     const pinned = input.op.startsWith("cleanup-") ? this.cleanupRoutes[input.workspaceId] : undefined;
     if (pinned) { const source = this.sources.find(s => s.endpoint === pinned); if (!source) throw new Error("The original cleanup source is no longer configured."); return remoteRequest(source, input); }
     if (!this.routes.has(input.workspaceId)) await this.catalog();
     if (this.conflicts.has(input.workspaceId)) throw new Error("The workspace ID exists on multiple project hosts. Resolve the duplicate before reviewing changes.");
     const source = this.routes.get(input.workspaceId);
-    if (!source) throw new Error("This session's DevSpace workspace is no longer available.");
+    if (!source) throw new Error("This session's host workspace is no longer available.");
     const value = await remoteRequest(source, input);
     if (input.op === "cleanup-preview") { this.cleanupRoutes[input.workspaceId] = source.endpoint; if (this.cleanupFile) writePrivate(this.cleanupFile, this.cleanupRoutes); }
     return value;

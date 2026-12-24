@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 export type AgentBinding = {
   hasDeskWorkspace: boolean;
-  hasDevSpaceSession: boolean;
+  hasHostSession: boolean;
   roots: string[];
   catalogSynced: boolean;
 };
@@ -31,7 +31,7 @@ function sameRoots(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-export class DevSpaceBindingStore {
+export class HostBindingStore {
   private readonly bindings = new Map<string, AgentBinding>();
   private readonly listeners = new Set<() => void>();
 
@@ -42,7 +42,7 @@ export class DevSpaceBindingStore {
   set(agentId: string, binding: AgentBindingInput): void {
     const normalized: AgentBinding = {
       hasDeskWorkspace: binding.hasDeskWorkspace,
-      hasDevSpaceSession: binding.hasDevSpaceSession,
+      hasHostSession: binding.hasHostSession,
       roots: dedupeRoots(binding.roots),
       catalogSynced: binding.catalogSynced ?? true,
     };
@@ -50,7 +50,7 @@ export class DevSpaceBindingStore {
     if (
       prev &&
       prev.hasDeskWorkspace === normalized.hasDeskWorkspace &&
-      prev.hasDevSpaceSession === normalized.hasDevSpaceSession &&
+      prev.hasHostSession === normalized.hasHostSession &&
       prev.catalogSynced === normalized.catalogSynced &&
       sameRoots(prev.roots, normalized.roots)
     ) {
@@ -64,12 +64,12 @@ export class DevSpaceBindingStore {
     const prev = this.bindings.get(agentId);
     const mergedRoots = dedupeRoots([...(prev?.roots ?? []), ...(roots ?? [])]);
     const catalogSynced = prev?.catalogSynced ?? false;
-    if (prev && prev.hasDevSpaceSession && prev.catalogSynced === catalogSynced && sameRoots(prev.roots, mergedRoots)) {
+    if (prev && prev.hasHostSession && prev.catalogSynced === catalogSynced && sameRoots(prev.roots, mergedRoots)) {
       return;
     }
     this.bindings.set(agentId, {
       hasDeskWorkspace: prev?.hasDeskWorkspace ?? false,
-      hasDevSpaceSession: true,
+      hasHostSession: true,
       roots: mergedRoots,
       catalogSynced,
     });
@@ -101,7 +101,7 @@ export class DevSpaceBindingStore {
   }
 }
 
-export function useAgentBinding(store: DevSpaceBindingStore, agentId: string): AgentBinding | undefined {
+export function useAgentBinding(store: HostBindingStore, agentId: string): AgentBinding | undefined {
   return useSyncExternalStore(
     (listener) => store.subscribe(listener),
     () => store.get(agentId),

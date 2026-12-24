@@ -12,12 +12,12 @@ import {
   parseFileTarget,
 } from "../shared/file-links.ts";
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
-import { DEVSPACE_FILE_PANEL_ID, devspaceFileParamsSchema, joinHostPath, turnFilesTimelineSchema } from "../shared/files.ts";
+import { HOST_FILE_PANEL_ID, hostFileParamsSchema, joinHostPath, turnFilesTimelineSchema } from "../shared/files.ts";
 import { sessionWorkspaces, type Workspace } from "../shared/diff.ts";
 import { resolveConfiguredExtraRoots } from "../server/config.ts";
 import { findWorkspaceFilesByName, revealWorkspacePath } from "../server/files.ts";
 import { LocalDiff } from "../server/git.ts";
-import { DevSpaceBindingStore } from "../client/binding-store.ts";
+import { HostBindingStore } from "../client/binding-store.ts";
 import { findInterceptableLink } from "../client/link-match.ts";
 import {
   codeViewExtraData,
@@ -451,8 +451,8 @@ test("publishTurnFiles extracts current turn files, verifies via files-stat, ded
   assert.equal(count, 12);
   assert.equal(appended.length, 1);
   assert.equal(appended[0].type, "plugin");
-  assert.equal(appended[0].id, "devspace-files:t1");
-  assert.equal(appended[0].kind, "devspace-files");
+  assert.equal(appended[0].id, "host-files:t1");
+  assert.equal(appended[0].kind, "host-files");
   assert.equal(appended[0].version, 1);
   const files = (appended[0].data as { files: Array<{ workspaceId: string; path: string }> }).files;
   assert.equal(files.length, 12);
@@ -489,7 +489,7 @@ test("publishTurnFiles extracts current turn files, verifies via files-stat, ded
   });
   const countFallback = await publishTurnFiles({ agentId: "ag_3", turnId: null, request, paseo: noTurnIdPaseo });
   assert.equal(countFallback, 1);
-  assert.match(String(appendedNullTurn[0].id), /^devspace-files:[0-9a-f]{16}$/);
+  assert.match(String(appendedNullTurn[0].id), /^host-files:[0-9a-f]{16}$/);
   assert.deepEqual((appendedNullTurn[0].data as { files: unknown[] }).files, [
     { workspaceId: "ws_dolly", workspaceRoot: wsDolly.root, workspaceName: "Dolly", path: "src/f1.ts", lineStart: 4 },
   ]);
@@ -573,10 +573,10 @@ test("findInterceptableLink intercepts recognized and explicit file links inside
     href: "docs/my%20file.md",
   });
   const marker = makeMockEl("div", {
-    "data-devspace-chat-inst": "inst-a",
-    "data-devspace-chat-agent": "ag_1",
-    "data-devspace-chat-workspace": "pws_1",
-    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Dolly"]),
+    "data-host-chat-inst": "inst-a",
+    "data-host-chat-agent": "ag_1",
+    "data-host-chat-workspace": "pws_1",
+    "data-host-chat-roots": JSON.stringify(["/Users/norman/Dolly"]),
   });
   makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [
     makeMockEl("div", {}, [recognizedAnchor, explicitAnchor]),
@@ -608,10 +608,10 @@ test("findInterceptableLink ignores sibling paseo/file panes, read-only subagent
 
   const otherHostAnchor = makeMockEl("a", { href: "docs/spec.md" });
   const otherHostMarker = makeMockEl("div", {
-    "data-devspace-chat-inst": "inst-b",
-    "data-devspace-chat-agent": "ag_2",
-    "data-devspace-chat-workspace": "pws_2",
-    "data-devspace-chat-roots": "[]",
+    "data-host-chat-inst": "inst-b",
+    "data-host-chat-agent": "ag_2",
+    "data-host-chat-workspace": "pws_2",
+    "data-host-chat-roots": "[]",
   });
   makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [otherHostAnchor, otherHostMarker]);
   assert.equal(findInterceptableLink(otherHostAnchor, "inst-a"), null);
@@ -621,10 +621,10 @@ test("findInterceptableLink skips external URLs, fragments, and non-root Linux p
   const makeChatLink = (href: string, roots: string[]) => {
     const anchor = makeMockEl("a", { href });
     const marker = makeMockEl("div", {
-      "data-devspace-chat-inst": "inst-a",
-      "data-devspace-chat-agent": "ag_1",
-      "data-devspace-chat-workspace": "pws_1",
-      "data-devspace-chat-roots": JSON.stringify(roots),
+      "data-host-chat-inst": "inst-a",
+      "data-host-chat-agent": "ag_1",
+      "data-host-chat-workspace": "pws_1",
+      "data-host-chat-roots": JSON.stringify(roots),
     });
     makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [anchor, marker]);
     return anchor;
@@ -642,14 +642,14 @@ test("findInterceptableLink skips external URLs, fragments, and non-root Linux p
   });
 });
 
-test("findInterceptableLink intercepts relative links inside matching devspace-file-panel and rejects mismatched instId", () => {
+test("findInterceptableLink intercepts relative links inside matching host-file-panel and rejects mismatched instId", () => {
   const relAnchor = makeMockEl("a", { href: "./sibling.md" });
   makeMockEl("div", {
-    "data-devspace-file-panel": "inst-a",
-    "data-devspace-file-agent": "ag_1",
-    "data-devspace-file-workspace": "pws_1",
-    "data-devspace-file-source-ws": "ws_dolly",
-    "data-devspace-file-path": "docs/specs/main.md",
+    "data-host-file-panel": "inst-a",
+    "data-host-file-agent": "ag_1",
+    "data-host-file-workspace": "pws_1",
+    "data-host-file-source-ws": "ws_dolly",
+    "data-host-file-path": "docs/specs/main.md",
   }, [relAnchor]);
 
   assert.deepEqual(findInterceptableLink(relAnchor, "inst-a"), {
@@ -663,30 +663,30 @@ test("findInterceptableLink intercepts relative links inside matching devspace-f
   assert.equal(findInterceptableLink(relAnchor, "inst-b"), null);
 });
 
-test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession without hasDeskWorkspace", () => {
-  const store = new DevSpaceBindingStore();
+test("HostBindingStore notifies subscribers and preserves hasHostSession without hasDeskWorkspace", () => {
+  const store = new HostBindingStore();
   let notifications = 0;
   const unsub = store.subscribe(() => { notifications += 1; });
 
-  store.set("ag_1", { hasDeskWorkspace: false, hasDevSpaceSession: true, roots: ["/Users/norman/Notes"] });
+  store.set("ag_1", { hasDeskWorkspace: false, hasHostSession: true, roots: ["/Users/norman/Notes"] });
   assert.equal(notifications, 1);
   assert.deepEqual(store.get("ag_1"), {
     hasDeskWorkspace: false,
-    hasDevSpaceSession: true,
+    hasHostSession: true,
     roots: ["/Users/norman/Notes"],
     catalogSynced: true,
   });
 
   // Setting identical data does not spuriously notify.
-  store.set("ag_1", { hasDeskWorkspace: false, hasDevSpaceSession: true, roots: ["/Users/norman/Notes"] });
+  store.set("ag_1", { hasDeskWorkspace: false, hasHostSession: true, roots: ["/Users/norman/Notes"] });
   assert.equal(notifications, 1);
 
-  // markBound creates or merges roots while keeping hasDevSpaceSession true.
+  // markBound creates or merges roots while keeping hasHostSession true.
   store.markBound("ag_2", ["/Users/norman/Dolly"]);
   assert.equal(notifications, 2);
   assert.deepEqual(store.get("ag_2"), {
     hasDeskWorkspace: false,
-    hasDevSpaceSession: true,
+    hasHostSession: true,
     roots: ["/Users/norman/Dolly"],
     catalogSynced: false,
   });
@@ -694,7 +694,7 @@ test("DevSpaceBindingStore notifies subscribers and preserves hasDevSpaceSession
   assert.equal(notifications, 2);
   assert.deepEqual(store.get("ag_1"), {
     hasDeskWorkspace: false,
-    hasDevSpaceSession: true,
+    hasHostSession: true,
     roots: ["/Users/norman/Notes"],
     catalogSynced: true,
   });
@@ -757,13 +757,13 @@ test("publishTurnFiles does not misattribute newer turn messages when explicit t
   assert.equal(appended.length, 0);
 });
 
-test("DevSpaceBindingStore keeps catalogSynced false on optimistic markBound until confirmed by set", () => {
-  const store = new DevSpaceBindingStore();
+test("HostBindingStore keeps catalogSynced false on optimistic markBound until confirmed by set", () => {
+  const store = new HostBindingStore();
   store.markBound("ag_1");
-  assert.equal(store.get("ag_1")?.hasDevSpaceSession, true);
+  assert.equal(store.get("ag_1")?.hasHostSession, true);
   assert.equal(store.get("ag_1")?.catalogSynced, false);
 
-  store.set("ag_1", { hasDeskWorkspace: true, hasDevSpaceSession: true, roots: ["/Users/norman/Dolly"] });
+  store.set("ag_1", { hasDeskWorkspace: true, hasHostSession: true, roots: ["/Users/norman/Dolly"] });
   assert.equal(store.get("ag_1")?.catalogSynced, true);
   assert.equal(store.get("ag_1")?.hasDeskWorkspace, true);
 
@@ -800,15 +800,15 @@ test("file-viewer-state tracks FlatList extraData, one-shot highlight scrolling,
   );
 });
 
-test("devspace-file panel contract uses qualified panel ID, rejects empty params, and accepts optional agentId", () => {
-  assert.equal(DEVSPACE_FILE_PANEL_ID, "paseo-devspace-sidecar/devspace-file");
-  assert.equal(devspaceFileParamsSchema.safeParse({}).success, false);
+test("host-file panel contract uses qualified panel ID, rejects empty params, and accepts optional agentId", () => {
+  assert.equal(HOST_FILE_PANEL_ID, "paseo-host-desk/host-file");
+  assert.equal(hostFileParamsSchema.safeParse({}).success, false);
   assert.equal(
-    devspaceFileParamsSchema.safeParse({ workspaceId: "ws_dolly", path: "dolly/runtime/loop.py", lineStart: 127, lineEnd: 128 }).success,
+    hostFileParamsSchema.safeParse({ workspaceId: "ws_dolly", path: "dolly/runtime/loop.py", lineStart: 127, lineEnd: 128 }).success,
     true,
   );
   assert.equal(
-    devspaceFileParamsSchema.safeParse({ agentId: "ag_side", workspaceId: "ws_dolly", path: "dolly/runtime/loop.py" }).success,
+    hostFileParamsSchema.safeParse({ agentId: "ag_side", workspaceId: "ws_dolly", path: "dolly/runtime/loop.py" }).success,
     true,
   );
   assert.equal(
@@ -904,11 +904,11 @@ test("publishTurnFiles records paseoWorkspaceId from hook input or agent refresh
 test("findInterceptableLink supports workspace-scoped file panels without agentId and multi-host-safe Sidechat green links", () => {
   const relAnchor = makeMockEl("a", { href: "./sibling.md" });
   makeMockEl("div", {
-    "data-devspace-file-panel": "inst-a",
-    "data-devspace-file-agent": "",
-    "data-devspace-file-workspace": "pws_1",
-    "data-devspace-file-source-ws": "ws_dolly",
-    "data-devspace-file-path": "docs/specs/main.md",
+    "data-host-file-panel": "inst-a",
+    "data-host-file-agent": "",
+    "data-host-file-workspace": "pws_1",
+    "data-host-file-source-ws": "ws_dolly",
+    "data-host-file-path": "docs/specs/main.md",
   }, [relAnchor]);
   assert.deepEqual(findInterceptableLink(relAnchor, "inst-a"), {
     agentId: "",
@@ -925,9 +925,9 @@ test("findInterceptableLink supports workspace-scoped file panels without agentI
   });
   const sideVpsLink = makeMockEl("a", { href: "/etc/hosts" });
   const turnMarker = makeMockEl("div", {
-    "data-devspace-turn-host": "srv_vps",
-    "data-devspace-turn-agent": "ag_side_1",
-    "data-devspace-turn-workspace": "wks_dolly",
+    "data-host-turn-host": "srv_vps",
+    "data-host-turn-agent": "ag_side_1",
+    "data-host-turn-workspace": "wks_dolly",
   });
   makeMockEl("div", { "data-sidechat-panel-scope": "sc-1" }, [
     makeMockEl("div", {}, [sideLink, sideVpsLink]),
@@ -1010,10 +1010,10 @@ test("findInterceptableLink intercepts beautiful-chat [role=link][data-bcpath] f
     "data-bcpath": "/etc/hosts",
   });
   const marker = makeMockEl("div", {
-    "data-devspace-chat-inst": "inst-vps",
-    "data-devspace-chat-agent": "ag_navi",
-    "data-devspace-chat-workspace": "wks_navi",
-    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Infras/Navi"]),
+    "data-host-chat-inst": "inst-vps",
+    "data-host-chat-agent": "ag_navi",
+    "data-host-chat-workspace": "wks_navi",
+    "data-host-chat-roots": JSON.stringify(["/Users/norman/Infras/Navi"]),
   });
   makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [
     makeMockEl("div", {}, [bcLink, bcNonLinkCode, bcRemoteSystemLink]),
@@ -1036,9 +1036,9 @@ test("findInterceptableLink intercepts beautiful-chat [role=link][data-bcpath] f
     "data-bcpath": "chat_sdk/rounds.py:381",
   });
   const turnMarker = makeMockEl("div", {
-    "data-devspace-turn-host": "srv_vps",
-    "data-devspace-turn-agent": "ag_side_navi",
-    "data-devspace-turn-workspace": "wks_navi",
+    "data-host-turn-host": "srv_vps",
+    "data-host-turn-agent": "ag_side_navi",
+    "data-host-turn-workspace": "wks_navi",
   });
   makeMockEl("div", { "data-sidechat-panel-scope": "sc-bc" }, [bcSideLink, turnMarker]);
   assert.deepEqual(
@@ -1056,7 +1056,7 @@ test("findInterceptableLink intercepts beautiful-chat [role=link][data-bcpath] f
   );
 });
 
-test("resolveFileTarget resolves unambiguous bare filenames from session devspace-files or assistant messages", async () => {
+test("resolveFileTarget resolves unambiguous bare filenames from session host-files or assistant messages", async () => {
   const request: BridgeCaller = async (input) => {
     if (input.op === "catalog") return [wsDolly];
     if (input.op === "files-stat") {
@@ -1070,14 +1070,14 @@ test("resolveFileTarget resolves unambiguous bare filenames from session devspac
     throw new Error(`unexpected op ${input.op}`);
   };
 
-  // 1. Resolves bare `screen.py:263-306` via verified `devspace-files` entry.
+  // 1. Resolves bare `screen.py:263-306` via verified `host-files` entry.
   const paseoWithTurnFiles = makeFakePaseo({
     entries: [
       { item: { type: "tool_call", name: "mcp__devspace__exec", status: "completed", detail: { input: { workspace_id: "ws_dolly" } } } },
       {
         item: {
           type: "plugin",
-          kind: "devspace-files",
+          kind: "host-files",
           version: 1,
           data: {
             files: [{ workspaceId: "ws_dolly", workspaceName: "Dolly", path: "chat_sdk/screen.py", lineStart: 333, lineEnd: 350 }],
@@ -1138,7 +1138,7 @@ test("resolveFileTarget resolves unambiguous bare filenames from session devspac
       {
         item: {
           type: "plugin",
-          kind: "devspace-files",
+          kind: "host-files",
           version: 1,
           data: {
             files: [
@@ -1374,10 +1374,10 @@ test("resolveFileTarget opens Mac /tmp and /private/tmp directories via read-onl
   // Client-side link interception allows /tmp when /tmp is in the session roots and skips it otherwise.
   const tmpAnchor = makeMockEl("a", { href: "/tmp/dolly-rum/out/" });
   const markerWithTmp = makeMockEl("div", {
-    "data-devspace-chat-inst": "inst-a",
-    "data-devspace-chat-agent": "ag_1",
-    "data-devspace-chat-workspace": "pws_1",
-    "data-devspace-chat-roots": JSON.stringify(["/Users/norman/Dolly", "/tmp", "/private/tmp"]),
+    "data-host-chat-inst": "inst-a",
+    "data-host-chat-agent": "ag_1",
+    "data-host-chat-workspace": "pws_1",
+    "data-host-chat-roots": JSON.stringify(["/Users/norman/Dolly", "/tmp", "/private/tmp"]),
   });
   makeMockEl("div", { "data-testid": "agent-chat-scroll" }, [tmpAnchor, markerWithTmp]);
   assert.deepEqual(findInterceptableLink(tmpAnchor, "inst-a"), {

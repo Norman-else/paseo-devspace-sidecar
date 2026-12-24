@@ -2,17 +2,17 @@ import { useEffect, type ComponentType } from "react";
 import { Platform, View } from "react-native";
 import { useAgent, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
-import { useAgentBinding, type DevSpaceBindingStore } from "./binding-store";
+import { useAgentBinding, type HostBindingStore } from "./binding-store";
 import { chatLinkAnchorProps } from "./web";
 
 /**
  * Renders a zero-size DOM scope marker inside `[data-testid="agent-chat-scroll"]`
- * strictly for DevSpace-bound sessions on web/desktop, leaving non-DevSpace chats,
+ * strictly for host-bound sessions on web/desktop, leaving unrelated chats,
  * empty chats, and mobile platforms completely untouched.
  */
 export function createChatLinkAnchor(
   instId: string,
-  store: DevSpaceBindingStore,
+  store: HostBindingStore,
   registerToast?: (toast: ToastApi) => () => void,
   registerHostId?: (hostId: string) => void,
 ): ComponentType<PluginChatFooterItemProps> {
@@ -24,7 +24,7 @@ export function createChatLinkAnchor(
     useEffect(() => registerToast?.(toast), [toast]);
     useEffect(() => { registerHostId?.(host.id); }, [host.id]);
 
-    if (Platform.OS !== "web" || !binding?.hasDevSpaceSession || !workspaceId) {
+    if (Platform.OS !== "web" || !binding?.hasHostSession || !workspaceId) {
       return null;
     }
 

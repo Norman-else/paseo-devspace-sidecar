@@ -27,7 +27,7 @@ import { useStickyFileHeader } from "./use-sticky-file-header";
 import { Discussions, InlineDiscussion } from "./review-discussions";
 import { FeedbackComposer, type FeedbackDraft } from "./feedback-composer";
 import { GitActionButton, useGitActions } from "./git-actions";
-import { DEVSPACE_FILE_PANEL_ID } from "../shared/files";
+import { HOST_FILE_PANEL_ID } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import type { PrPresence } from "../shared/git-actions";
 import { ReviewOptions } from "./review-options";
@@ -66,12 +66,12 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
   const reviewColors = useMemo(() => codePalette.dark ? { ...colors, surface0: codePalette.background, surface1: codePalette.header, surface2: codePalette.hover, border: codePalette.border, foregroundMuted: "#a0a0a0" } : colors, [colors, codePalette]);
   useEffect(() => installSelectionCursor(colors.foreground, codePalette.background), [colors.foreground, codePalette.background]);
   const catalogCall = useRpc(catalogRpc), snapshotCall = useRpc(snapshotRpc), reviewCall = useRpc(reviewRpc), fileCall = useRpc(fileRpc), prCall = useRpc(pullRequestRpc), threadsCall = useRpc(threadsRpc), contextCall = useRpc(contextRpc), checkpointCall = useRpc(checkpointRpc);
-  const catalog = useQuery({ queryKey: ["devspace-context-v3", host.id, params.agentId, state.workspaceId], queryFn: () => catalogCall({ agentId: params.agentId, pinnedWorkspaceId: state.workspaceId }), refetchInterval: 15000, retry: false });
+  const catalog = useQuery({ queryKey: ["host-desk-context-v3", host.id, params.agentId, state.workspaceId], queryFn: () => catalogCall({ agentId: params.agentId, pinnedWorkspaceId: state.workspaceId }), refetchInterval: 15000, retry: false });
   const [rejected, setRejected] = useState<{ id: string; reason: WorkspaceEmptyReason; at: number } | null>(null);
   const rejectedReason = rejected?.id === catalog.data?.workspace?.id && rejected && catalog.dataUpdatedAt <= rejected.at ? rejected.reason : undefined;
   const bound = rejectedReason ? null : catalog.data?.workspace;
   const emptyReason = rejectedReason ?? catalog.data?.emptyReason;
-  const pullRequests = useQuery({ queryKey: ["devspace-pull-requests-v2", host.id, bound?.id, bound?.branch], queryFn: () => prCall({ workspaceId: bound!.id }), enabled: !!bound, refetchInterval: 30000, staleTime: 10000, retry: false });
+  const pullRequests = useQuery({ queryKey: ["host-desk-pull-requests-v2", host.id, bound?.id, bound?.branch], queryFn: () => prCall({ workspaceId: bound!.id }), enabled: !!bound, refetchInterval: 30000, staleTime: 10000, retry: false });
   const currentPrResult = branchPullRequests(pullRequests.data, bound?.branch);
   const openPrs = currentPrResult?.status === "available" ? currentPrResult.pullRequests.filter((item) => item.state === "OPEN" || item.state === "DRAFT") : [];
   const prPresence: PrPresence = pullRequests.isPending || pullRequests.error || !currentPrResult || currentPrResult.status === "unavailable" ? "unknown"
@@ -85,11 +85,11 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
   const point = state.points[scope];
   const effectiveFilter = state.filter === "since" && !point ? "all" : state.filter;
   const since = effectiveFilter === "since" ? point?.id : undefined;
-  const request = { comparison, prNumber: pr?.number, since };
-  const snapshot = useQuery({ queryKey: ["devspace-snapshot-v4", host.id, bound?.id, bound?.branch, comparison, pr?.number, since], queryFn: () => snapshotCall({ workspaceId: bound!.id, ...request }), enabled: !!bound, refetchInterval: 3000, retry: false });
-  const document = useQuery({ queryKey: ["devspace-review-v4", host.id, bound?.id, bound?.branch, comparison, pr?.number, since, snapshot.data?.revision], queryFn: () => reviewCall({ workspaceId: bound!.id, ...request }), enabled: !!bound && !!snapshot.data, placeholderData: (previous) => previous && previous.snapshot.workspace.id === bound?.id && previous.snapshot.workspace.branch === bound?.branch && previous.snapshot.comparison === comparison && previous.snapshot.checkpoint?.id === since && previous.snapshot.prNumber === pr?.number ? previous : undefined, retry: 1, gcTime: 60000 });
-  const local = useQuery({ queryKey: ["devspace-local-v4", host.id, bound?.id, bound?.branch, pr?.number, pr?.headSha], queryFn: () => snapshotCall({ workspaceId: bound!.id, comparison: "local", prNumber: pr!.number }), enabled: !!bound && !!pr, refetchInterval: 10000, retry: false });
-  const discussions = useQuery({ queryKey: ["devspace-discussions", host.id, bound?.id, bound?.branch, pr?.number, pr?.headSha], queryFn: () => threadsCall({ workspaceId: bound!.id, prNumber: pr!.number }), enabled: !!bound && !!pr, refetchInterval: 30000, retry: false });
+  const request = { comparison, prNumber: pr?.number, since, ...(comparison === "task" && bound?.baseSha ? { baseSha: bound.baseSha } : {}) };
+  const snapshot = useQuery({ queryKey: ["host-desk-snapshot-v4", host.id, bound?.id, bound?.branch, comparison, bound?.baseSha, pr?.number, since], queryFn: () => snapshotCall({ workspaceId: bound!.id, ...request }), enabled: !!bound, refetchInterval: 3000, retry: false });
+  const document = useQuery({ queryKey: ["host-desk-review-v4", host.id, bound?.id, bound?.branch, comparison, bound?.baseSha, pr?.number, since, snapshot.data?.revision], queryFn: () => reviewCall({ workspaceId: bound!.id, ...request }), enabled: !!bound && !!snapshot.data, placeholderData: (previous) => previous && previous.snapshot.workspace.id === bound?.id && previous.snapshot.workspace.branch === bound?.branch && previous.snapshot.comparison === comparison && previous.snapshot.checkpoint?.id === since && previous.snapshot.prNumber === pr?.number ? previous : undefined, retry: 1, gcTime: 60000 });
+  const local = useQuery({ queryKey: ["host-desk-local-v4", host.id, bound?.id, bound?.branch, pr?.number, pr?.headSha], queryFn: () => snapshotCall({ workspaceId: bound!.id, comparison: "local", prNumber: pr!.number }), enabled: !!bound && !!pr, refetchInterval: 10000, retry: false });
+  const discussions = useQuery({ queryKey: ["host-desk-discussions", host.id, bound?.id, bound?.branch, pr?.number, pr?.headSha], queryFn: () => threadsCall({ workspaceId: bound!.id, prNumber: pr!.number }), enabled: !!bound && !!pr, refetchInterval: 30000, retry: false });
   useEffect(() => {
     if (!bound) return;
     const changed = snapshot.data?.workspace.id === bound.id && snapshot.data.workspace.branch !== bound.branch;
@@ -267,7 +267,7 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
   const shortPath = (root: string) => root.replace(/^\/(Users|home)\/[^/]+/, "~");
   const kindLabel = (w: { root: string; mode: string; worktree?: boolean }) => t(isWorktree(w) ? "workspaceWorktree" : "workspaceCheckout");
   // Raised above later siblings so the popover is not covered by the PR header and tabs.
-  const switcher = candidates.length > 1 ? <View testID="devspace-workspace-switcher" style={{ position: "relative", zIndex: 30, paddingHorizontal: 8, paddingTop: 4 }}>
+  const switcher = candidates.length > 1 ? <View testID="host-workspace-switcher" style={{ position: "relative", zIndex: 30, paddingHorizontal: 8, paddingTop: 4 }}>
     <ReviewMenu title={t("workspaceSwitch")} colors={colors} touch={!wide} width={Math.min(340, size.width - 16)} options={[
       { id: "auto", label: t("workspaceAuto"), description: t("workspaceAutoHint"), selected: !pinned, onSelect: () => pickWorkspace(undefined) },
       ...candidates.map((w, index) => ({ id: w.id, label: workspaceLabel(w), description: `${kindLabel(w)} · ${shortPath(w.root)}`, selected: pinned && bound?.id === w.id, separatorBefore: index === 0, onSelect: () => pickWorkspace(w.id) })),
@@ -279,7 +279,7 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
       <Icon name="ChevronsUpDown" size={12} color={colors.foregroundMuted} />
     </Pressable>} />
   </View> : null;
-  return <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }} testID="devspace-diff-panel" onLayout={(event) => { const width = event.nativeEvent.layout.width; if (width > 0) setSize((previous) => previous.width === width ? previous : { ...previous, width }); }}>
+  return <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }} testID="host-desk-panel" onLayout={(event) => { const width = event.nativeEvent.layout.width; if (width > 0) setSize((previous) => previous.width === width ? previous : { ...previous, width }); }}>
     {switcher}
     {pr && header.mode === "pull-request" ? <PullRequestStatus result={currentPrResult} loading={false} error={null} colors={colors} compact={!wide} selectedNumber={pr.number} onSelect={(prNumber) => save({ ...state, prNumber, filter: "all", scope: "", reviewed: {}, collapsed: [] })} workspaceId={bound?.id} maxChecksHeight={size.height} maxChecksWidth={size.width - 24} onCheckFeedback={checkFeedback} hostId={host.id} onPrUpdated={refresh} onCleanup={bound?.mode === "worktree" ? () => setCleanupOpen(true) : undefined} gitAction={git ? <GitActionButton state={git} colors={colors} compact={!wide} variant="secondary" /> : undefined} mergeReady={comparison !== "pr" || document.data?.snapshot.headSha === pr.headSha} />
       : <View style={{ position: "relative", zIndex: 10, paddingHorizontal: 12, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 8 }}><Icon name={bound ? "GitBranch" : "FileDiff"} size={14} color={colors.foregroundMuted} /><Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flexShrink: 1, flexGrow: git ? 0 : 1 }} numberOfLines={1}>{bound ? bound.branch ?? t("noBranchYet") : t("codeReview")}</Text>{git ? <><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: "blocked" in git.plan ? colors.statusWarning : colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{"blocked" in git.plan ? "" : git.summary}</Text><GitActionButton state={git} colors={colors} compact={!wide} variant="primary" /></> : null}{!bound ? actions : null}</View>}
@@ -292,7 +292,7 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
           const workspaceName = bound.root.split(/[\\/]/).filter(Boolean).at(-1);
           workspaceLayout.open(
             {
-              panelId: DEVSPACE_FILE_PANEL_ID,
+              panelId: HOST_FILE_PANEL_ID,
               params: {
                 agentId: params.agentId,
                 workspaceId: bound.id,
@@ -328,8 +328,8 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
       if (view === "changes" && height > 0) setSize((previous) => previous.height === height ? previous : { ...previous, height });
     }}>
       {empty && bound ? <ReviewEmptyState kind={empty} colors={colors} compact={!wide} action={emptyAction} /> : document.data && bound ? <>
-        <View testID="devspace-code-viewport" ref={codeSelection.viewport} onLayout={codeSelection.measureViewport} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", backgroundColor: reviewColors.surface0 }}>
-          <FlatList<ReviewRow> testID="devspace-code-list" ref={list} data={model.rows} ListHeaderComponent={scrollContent.sizer} contentContainerStyle={{ paddingRight: SCROLLBAR_CLEARANCE }} style={[stableScrollbarStyle, { flex: 1, width: viewportWidth, height: size.height }]} keyExtractor={(row) => row.key} initialNumToRender={55} maxToRenderPerBatch={55} windowSize={9}
+        <View testID="host-desk-code-viewport" ref={codeSelection.viewport} onLayout={codeSelection.measureViewport} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", backgroundColor: reviewColors.surface0 }}>
+          <FlatList<ReviewRow> testID="host-desk-code-list" ref={list} data={model.rows} ListHeaderComponent={scrollContent.sizer} contentContainerStyle={{ paddingRight: SCROLLBAR_CLEARANCE }} style={[stableScrollbarStyle, { flex: 1, width: viewportWidth, height: size.height }]} keyExtractor={(row) => row.key} initialNumToRender={55} maxToRenderPerBatch={55} windowSize={9}
             getItemLayout={(_, index) => ({ length: model.rows[index]?.height ?? 20, offset: model.offsets[index] ?? 0, index })} scrollEnabled={!codeSelection.dragging} onScroll={(event) => { if (view === "changes") { const offset = event.nativeEvent.contentOffset.y; sticky.onScroll(event); codeSelection.onScroll(offset); } }} scrollEventThrottle={16}
             renderItem={({ item: row }) => row.kind === "header" ? <FileHeader {...commentProps(row.file)} file={row.file} width={contentWidth} colors={reviewColors} collapsed={collapsed.has(row.path)} reviewed={!!row.file.hash && reviewed[row.path] === row.file.hash} onToggle={() => toggle(row.path)} onReview={() => mark(row.file)} />
               : row.kind === "code" ? <CodeLine compact={!wide} onDragStart={codeSelection.start} onDragMove={codeSelection.move} onDragEnd={codeSelection.end} row={row} colors={reviewColors} typography={typography} selectionScope={version} selection={selection} match={searchType === "code" && !!search && row.line.text.toLowerCase().includes(search.toLowerCase())} onSelect={(side, line) => { if (!selection) toast.show(t("selectionHint")); setSelection((previous) => selectLine(previous, row.path, side, line)); }} onHeight={(height) => report(row.key, height, layoutKey)} />
@@ -337,10 +337,10 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
               : row.kind === "gap" ? <ContextGap row={row} colors={reviewColors} typography={typography} loading={loadingContext === row.key} disabled={!!loadingContext} onToggle={() => void expandContext(row)} onMore={() => void expandContext(row, true)} />
               : <Pressable accessibilityRole={row.deferred ? "button" : undefined} onPress={() => { if (row.deferred) void load(row.path); }} style={{ width: contentWidth, minHeight: row.height, paddingHorizontal: 12, justifyContent: "center" }}><Text style={{ color: row.deferred ? colors.accent : colors.foregroundMuted, fontSize: 11 }}>{translateBackend(row.text)}</Text></Pressable>}
           />
-          {sticky.file ? <Animated.View style={{ position: "absolute", top: 0, left: 0, width: contentWidth, zIndex: 1, transform: [{ translateY: sticky.translateY }] }} testID="devspace-sticky-file-header"><FileHeader {...commentProps(sticky.file)} file={sticky.file} width={contentWidth} colors={reviewColors} collapsed={collapsed.has(sticky.file.path)} reviewed={!!sticky.file.hash && reviewed[sticky.file.path] === sticky.file.hash} onToggle={() => toggle(sticky.file!.path)} onReview={() => mark(sticky.file!)} /></Animated.View> : null}
+          {sticky.file ? <Animated.View style={{ position: "absolute", top: 0, left: 0, width: contentWidth, zIndex: 1, transform: [{ translateY: sticky.translateY }] }} testID="host-desk-sticky-file-header"><FileHeader {...commentProps(sticky.file)} file={sticky.file} width={contentWidth} colors={reviewColors} collapsed={collapsed.has(sticky.file.path)} reviewed={!!sticky.file.hash && reviewed[sticky.file.path] === sticky.file.hash} onToggle={() => toggle(sticky.file!.path)} onReview={() => mark(sticky.file!)} /></Animated.View> : null}
           {view === "changes" && !draft && selection && codeSelection.visible ? <FloatingSelectionActions colors={reviewColors} compact={!wide} x={codeSelection.x} y={codeSelection.y} width={codeSelection.width} onHeight={codeSelection.measureToolbar} onExplain={() => codeFeedback("explain")} onChange={() => codeFeedback("change")} onCopy={() => { void copyText(selectedCode(model.rows, selection, Infinity)).then(() => toast.show(t("copiedCode"))).catch(() => toast.error(t("feedbackError"))); }} onClose={() => { clearNativeCodeSelection(); setSelection(null); }} /> : null}
         </View>
-        {indexShown ? <><ResizeDivider width={indexWidth} min={140} max={maxIndexWidth} colors={reviewColors} onResize={setDragWidth} onCommit={(width) => { save({ ...latestState.current, indexWidth: width }); setDragWidth(null); }} /><View testID="devspace-file-index" style={{ width: indexWidth, flexShrink: 0, backgroundColor: reviewColors.surface0 }}><FileIndex files={files} activePath={selected} reviewed={reviewed} colors={reviewColors} onJump={navigate} /></View></>
+        {indexShown ? <><ResizeDivider width={indexWidth} min={140} max={maxIndexWidth} colors={reviewColors} onResize={setDragWidth} onCommit={(width) => { save({ ...latestState.current, indexWidth: width }); setDragWidth(null); }} /><View testID="host-desk-file-index" style={{ width: indexWidth, flexShrink: 0, backgroundColor: reviewColors.surface0 }}><FileIndex files={files} activePath={selected} reviewed={reviewed} colors={reviewColors} onJump={navigate} /></View></>
           : !wide && indexOpen ? <View style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, backgroundColor: reviewColors.surface0 }}><View style={{ paddingLeft: 12, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderColor: colors.border }}><Text style={{ flex: 1, color: colors.foreground, fontSize: 12 }}>{t("changedFiles")}</Text><ToolButton touch icon="X" label={t("closeIndex")} colors={colors} onPress={() => setIndexOpen(false)} /></View><FileIndex files={files} activePath={selected} reviewed={reviewed} colors={reviewColors} onJump={navigate} /></View> : null}
       </> : null}
     </View>

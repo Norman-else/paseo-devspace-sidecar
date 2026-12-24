@@ -9,6 +9,9 @@ import { reviewOptions, discussionSchema, checkDetailSchema, contextSchema, chec
 
 export const workspaceId = z.string().regex(/^ws_[a-zA-Z0-9_-]+$/);
 export const comparison = z.enum(["task", "uncommitted", "pr", "local"]);
+export const baseShaOption = z.string().regex(/^[0-9a-f]{7,40}$/i).optional();
+export const workspaceProvider = z.enum(["devspace", "desktop-commander", "readonly"]);
+export type WorkspaceProvider = z.infer<typeof workspaceProvider>;
 export const workspaceSchema = z.object({
   id: workspaceId, root: z.string(), sourceRoot: z.string().nullable(), mode: z.string(),
   baseSha: z.string().nullable(), branch: z.string().nullable(), lastUsedAt: z.string(),
@@ -17,21 +20,23 @@ export const workspaceSchema = z.object({
   worktree: z.boolean().optional(),
   // The registration is still active in DevSpace but its folder was removed (for example `git worktree remove`).
   missing: z.boolean().optional(),
-  // True for user-configured read-only host roots (e.g. `/tmp`) outside DevSpace Git workspaces.
+  // True for user-configured read-only host roots (e.g. `/tmp`) outside Git workspaces.
   readOnly: z.boolean().optional(),
+  // Which host source produced this workspace entry.
+  provider: workspaceProvider.optional(),
 });
 export type Workspace = z.infer<typeof workspaceSchema>;
 export const workspaceEmptyReason = z.enum(["not_git", "missing", "no_commits", "not_root"]);
 export type WorkspaceEmptyReason = z.infer<typeof workspaceEmptyReason>;
 export const workspaceInspectionSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("ready"), workspace: workspaceSchema }),
+  z.object({ status: z.literal("ready"), workspace: workspaceSchema, headSha: z.string().optional() }),
   z.object({ status: z.literal("empty"), reason: workspaceEmptyReason }),
 ]);
 export const workspaceEmptyMessages: Record<WorkspaceEmptyReason, string> = {
-  not_git: "This DevSpace folder is not a Git repository.",
-  missing: "This DevSpace folder is no longer available.",
+  not_git: "This workspace folder is not a Git repository.",
+  missing: "This workspace folder is no longer available.",
   no_commits: "This Git repository has no commits yet.",
-  not_root: "This DevSpace folder is not the root of a Git repository.",
+  not_root: "This workspace folder is not the root of a Git repository.",
 };
 export function workspaceEmptyError(error: unknown): WorkspaceEmptyReason | undefined {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
@@ -59,12 +64,12 @@ export const catalogRpc = defineRpc({
   output: z.object({ workspace: workspaceSchema.nullable(), candidates: z.array(workspaceSchema).default([]), extraRoots: z.array(z.string()).default([]), pinned: z.boolean().default(false), emptyReason: workspaceEmptyReason.optional(), inferenceError: z.string().optional(), cleanup: cleanupResultSchema.optional() }),
 });
 export const snapshotRpc = defineRpc({
-  name: "diff.snapshot", input: z.object({ workspaceId, comparison, ...reviewOptions }), output: snapshotSchema,
+  name: "diff.snapshot", input: z.object({ workspaceId, comparison, baseSha: baseShaOption, ...reviewOptions }), output: snapshotSchema,
 });
 export const fileRpc = defineRpc({
-  name: "diff.file", input: z.object({ workspaceId, comparison, path: z.string().min(1), ...reviewOptions }), output: fileResultSchema,
+  name: "diff.file", input: z.object({ workspaceId, comparison, baseSha: baseShaOption, path: z.string().min(1), ...reviewOptions }), output: fileResultSchema,
 });
-export const reviewRpc = defineRpc({ name: "diff.review", input: z.object({ workspaceId, comparison, ...reviewOptions }), output: reviewSchema });
+export const reviewRpc = defineRpc({ name: "diff.review", input: z.object({ workspaceId, comparison, baseSha: baseShaOption, ...reviewOptions }), output: reviewSchema });
 export const gitStatusRpc = defineRpc({ name: "git.status", input: z.object({ workspaceId }), output: gitStatusSchema });
 export const pullRequestRpc = defineRpc({ name: "github.pull-requests", input: z.object({ workspaceId }), output: pullRequestResultSchema });
 export const mergeOptionsRpc = defineRpc({ name: "github.merge-options", input: z.object({ workspaceId, prNumber: z.number().int().positive() }), output: mergeOptionsSchema });
@@ -72,15 +77,16 @@ export const mergePrRpc = defineRpc({ name: "github.merge-pr", input: z.object({
 export const mergeStatusRpc = defineRpc({ name: "github.merge-status", input: z.object({ workspaceId, prNumber: z.number().int().positive(), requestId: mergeRequestFields.requestId }), output: mergeOutcomeSchema });
 export const threadsRpc = defineRpc({ name: "github.discussions", input: z.object({ workspaceId, prNumber: z.number().int().positive() }), output: discussionSchema });
 export const checkDetailRpc = defineRpc({ name: "github.check-detail", input: z.object({ workspaceId, prNumber: z.number().int().positive(), name: z.string().max(500), url: z.string().url().nullable() }), output: checkDetailSchema });
-export const contextRpc = defineRpc({ name: "diff.context", input: z.object({ workspaceId, comparison, ...reviewOptions, path: z.string().min(1), side: z.enum(["old", "new"]), start: z.number().int().min(1), count: z.number().int().min(1).max(200), revision: z.string() }), output: contextSchema });
-export const checkpointRpc = defineRpc({ name: "diff.checkpoint", input: z.object({ workspaceId, comparison, prNumber: z.number().int().positive().optional(), agentId: z.string().min(1).max(200) }), output: checkpointSchema });
+export const contextRpc = defineRpc({ name: "diff.context", input: z.object({ workspaceId, comparison, baseSha: baseShaOption, ...reviewOptions, path: z.string().min(1), side: z.enum(["old", "new"]), start: z.number().int().min(1), count: z.number().int().min(1).max(200), revision: z.string() }), output: contextSchema });
+export const checkpointRpc = defineRpc({ name: "diff.checkpoint", input: z.object({ workspaceId, comparison, baseSha: baseShaOption, prNumber: z.number().int().positive().optional(), agentId: z.string().min(1).max(200) }), output: checkpointSchema });
 // Review reads stay local. Merge and worktree removal each require their explicit write operation.
 export const bridgeRequest = z.discriminatedUnion("op", [
   sourcePreviewRequest, sourceExecuteRequest, sourceStatusRequest,
   z.object({ op: z.literal("catalog") }),
+  z.object({ op: z.literal("register-paths"), paths: z.array(z.string().min(1).max(4096)).min(1).max(32) }),
   z.object({ op: z.literal("inspect"), workspaceId }),
-  z.object({ op: z.literal("snapshot"), workspaceId, comparison, ...reviewOptions }),
-  z.object({ op: z.literal("review"), workspaceId, comparison, ...reviewOptions }),
+  z.object({ op: z.literal("snapshot"), workspaceId, comparison, baseSha: baseShaOption, ...reviewOptions }),
+  z.object({ op: z.literal("review"), workspaceId, comparison, baseSha: baseShaOption, ...reviewOptions }),
   z.object({ op: z.literal("pull-requests"), workspaceId }),
   z.object({ op: z.literal("git-status"), workspaceId }),
   z.object({ op: z.literal("files-stat"), workspaceId, paths: z.array(z.string().max(4096)).min(1).max(32) }),
@@ -89,7 +95,7 @@ export const bridgeRequest = z.discriminatedUnion("op", [
   z.object({ op: z.literal("files-read"), workspaceId, path: z.string().max(4096) }),
   z.object({ op: z.literal("files-reveal"), workspaceId, path: z.string().max(4096) }),
   fileWriteRequestSchema.extend({ op: z.literal("files-write"), workspaceId }),
-  z.object({ op: z.literal("file"), workspaceId, comparison, path: z.string().min(1), ...reviewOptions }),
+  z.object({ op: z.literal("file"), workspaceId, comparison, baseSha: baseShaOption, path: z.string().min(1), ...reviewOptions }),
   mergeOptionsRpc.input.extend({ op: z.literal("merge-options") }),
   mergePrRpc.input.extend({ op: z.literal("merge-pr") }),
   mergeStatusRpc.input.extend({ op: z.literal("merge-status") }),
@@ -115,30 +121,122 @@ export function diffLines(patch: string): DiffLine[] {
   });
 }
 
-export type DevspaceTarget = { id: string; path?: string };
-/** Leading `cd /abs/path &&` in a DevSpace command: agents often pass one workspace_id and work in another repo. */
+export type SessionTargetOptions = {
+  desktopCommanderServers?: readonly string[];
+};
+
+export type SessionTarget =
+  | { provider: "devspace"; id: string; path?: string }
+  | { provider: "desktop-commander"; path: string };
+
+/** Leading `cd /abs/path &&` in a command: agents often pass one workspace_id and work in another repo. */
 export function commandDirectory(command: unknown): string | undefined {
   if (typeof command !== "string") return undefined;
   const match = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;|\n|$)/.exec(command);
   const path = match?.[1] ?? match?.[2] ?? match?.[3];
   return path && /^(\/|[A-Za-z]:[\\/])/.test(path) ? path.replace(/[\\/]+$/, "") : undefined;
 }
-/** Only successful DevSpace tool calls may suggest a binding; ordinary prose is not authoritative. */
-export function devspaceTargets(timeline: unknown): DevspaceTarget[] {
-  const candidates: DevspaceTarget[] = [];
+
+const SYSTEM_PREFIX = /^\/(?:bin|sbin|usr|etc|var\/log|proc|sys|dev|run|boot|lib|lib64)(?:\/|$)/;
+const HOST_PATH_TOKEN = /(?:^|[\s"'(=:])((?:\/(?:Users|Volumes|home|tmp|private\/tmp|opt|srv|mnt|workspace|workspaces)\/[^\s"'`|;&<>()]+|[A-Za-z]:[\\/][^\s"'`|;&<>()]+))/g;
+
+function normalizeAbsCandidate(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (!trimmed.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(trimmed)) return null;
+  const clean = trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed) ? trimmed.replace(/[\\/]+$/, "") : trimmed;
+  if (clean === "/" || /^[A-Za-z]:[\\/]?$/.test(clean)) return null;
+  if (SYSTEM_PREFIX.test(clean)) return null;
+  return clean;
+}
+
+function commandPaths(command: unknown): string[] {
+  if (typeof command !== "string" || !command.trim()) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    const clean = normalizeAbsCandidate(value);
+    if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
+  };
+  add(commandDirectory(command));
+  const gitCRe = /\bgit\s+(?:--no-optional-locks\s+)?-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g;
+  for (const match of command.matchAll(gitCRe)) {
+    add(match[1] ?? match[2] ?? match[3]);
+  }
+  for (const match of command.matchAll(HOST_PATH_TOKEN)) {
+    add(match[1]);
+  }
+  return out;
+}
+
+function extractDesktopCommanderPaths(input: unknown): string[] {
+  if (typeof input === "string") {
+    try { return extractDesktopCommanderPaths(JSON.parse(input)); }
+    catch { return commandPaths(input); }
+  }
+  if (!input || typeof input !== "object") return [];
+  const obj = input as Record<string, unknown>;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    const clean = normalizeAbsCandidate(value);
+    if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
+  };
+  for (const key of ["cwd", "workingDirectory", "path", "file_path", "source", "destination", "directory", "dir"]) {
+    add(obj[key]);
+  }
+  if (Array.isArray(obj.paths)) {
+    for (const item of obj.paths) add(item);
+  }
+  for (const cmdKey of ["command", "cmd"]) {
+    for (const p of commandPaths(obj[cmdKey])) add(p);
+  }
+  return out;
+}
+
+function matchesDesktopCommander(name: string, mcpServer: string, aliases?: readonly string[]): boolean {
+  if (/desktop[-_]?commander/i.test(name) || /desktop[-_]?commander/i.test(mcpServer)) return true;
+  if (!aliases?.length) return false;
+  const serverLower = mcpServer.toLowerCase();
+  const nameLower = name.toLowerCase();
+  for (const alias of aliases) {
+    const clean = alias.trim().toLowerCase();
+    if (!clean) continue;
+    if (serverLower === clean) return true;
+    if (nameLower.startsWith(`mcp__${clean}__`) || nameLower.startsWith(`${clean}:`) || nameLower.startsWith(`${clean}__`)) return true;
+  }
+  return false;
+}
+
+/** Only successful DevSpace or Desktop Commander tool calls may suggest a binding; ordinary prose is not authoritative. */
+export function sessionTargets(timeline: unknown, options?: SessionTargetOptions): SessionTarget[] {
+  const candidates: SessionTarget[] = [];
   function visit(value: unknown) {
     if (!value || typeof value !== "object") return;
     const item = value as Record<string, unknown>;
     const name = String(item.name ?? item.toolName ?? item.tool_name ?? "");
+    const mcp = item.mcp && typeof item.mcp === "object" ? (item.mcp as Record<string, unknown>) : null;
+    const mcpServer = typeof mcp?.server === "string" ? mcp.server : "";
     if (item.type === "tool_call") {
-      if (!/devspace/i.test(name) || item.status && item.status !== "completed" && item.status !== "succeeded" || item.isError) return;
+      if (item.status && item.status !== "completed" && item.status !== "succeeded" || item.isError) return;
       const detail = item.detail as Record<string, unknown> | undefined;
       const input = detail?.input ?? item.input ?? item.arguments;
-      const ids = workspaceFields(input);
-      const path = commandDirectory(input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined);
-      // Commands can mention other workspaces. Their explicit target wins over any output or prose.
-      if (ids.length) candidates.push(...ids.map((id) => path ? { id, path } : { id }));
-      else if (/open_workspace$/.test(name)) candidates.push(...workspaceFields(detail?.output ?? item.result).map((id) => ({ id })));
+      if (/devspace/i.test(name) || /devspace/i.test(mcpServer)) {
+        const ids = workspaceFields(input);
+        const path = commandDirectory(input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined);
+        // Commands can mention other workspaces. Their explicit target wins over any output or prose.
+        if (ids.length) candidates.push(...ids.map((id) => path ? { provider: "devspace" as const, id, path } : { provider: "devspace" as const, id }));
+        else if (/open_workspace$/.test(name)) candidates.push(...workspaceFields(detail?.output ?? item.result).map((id) => ({ provider: "devspace" as const, id })));
+        return;
+      }
+      if (matchesDesktopCommander(name, mcpServer, options?.desktopCommanderServers)) {
+        const paths = extractDesktopCommanderPaths(input);
+        for (const path of paths) {
+          candidates.push({ provider: "desktop-commander", path });
+        }
+        return;
+      }
       return;
     }
     for (const nested of Object.values(item)) {
@@ -149,7 +247,30 @@ export function devspaceTargets(timeline: unknown): DevspaceTarget[] {
   visit(timeline);
   return candidates;
 }
-export function devspaceWorkspaceIds(timeline: unknown): string[] { return devspaceTargets(timeline).map((target) => target.id); }
+
+export function hasHostSession(timeline: unknown, options?: SessionTargetOptions): boolean {
+  return sessionTargets(timeline, options).length > 0;
+}
+
+/** Unique absolute paths referenced by Desktop Commander tool calls, most recent first. */
+export function desktopCommanderPaths(timeline: unknown, options?: SessionTargetOptions, limit = 32): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const target of sessionTargets(timeline, options).reverse()) {
+    if (target.provider !== "desktop-commander") continue;
+    const key = /^[A-Za-z]:[\\/]/.test(target.path) ? target.path.toLowerCase() : target.path;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(target.path);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export function devspaceWorkspaceIds(timeline: unknown): string[] {
+  return sessionTargets(timeline).filter((t): t is Extract<SessionTarget, { provider: "devspace" }> => t.provider === "devspace").map((t) => t.id);
+}
+
 function workspaceFields(value: unknown): string[] {
   if (typeof value === "string") {
     try { return workspaceFields(JSON.parse(value)); }
@@ -161,12 +282,20 @@ function workspaceFields(value: unknown): string[] {
   if (typeof target === "string" && /^ws_[a-zA-Z0-9_-]+$/.test(target)) return [target];
   return Object.values(object).flatMap(workspaceFields);
 }
-const worktreePath = /[\\/]\.(devspace|claude)[\\/]worktrees[\\/]/;
+const worktreePath = /[\\/]\.(devspace|claude|worktrees)[\\/](?:worktrees[\\/])?/i;
 export function isWorktree(workspace: Pick<Workspace, "root" | "mode" | "worktree">): boolean {
   return workspace.worktree ?? (workspace.mode === "worktree" || worktreePath.test(workspace.root ?? ""));
 }
-const within = (root: string, path: string) => { const base = root.replace(/[\\/]+$/, ""); return path === base || path.startsWith(base + "/") || path.startsWith(base + "\\"); };
-/** The registered workspace a `cd` target belongs to: the deepest root containing it, most recently used on ties. */
+const normPath = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
+const within = (root: string, path: string) => {
+  const base = normPath(root);
+  const target = normPath(path);
+  const ci = /^[A-Za-z]:\//.test(base) || /^[A-Za-z]:\//.test(target);
+  const lhs = ci ? target.toLowerCase() : target;
+  const rhs = ci ? base.toLowerCase() : base;
+  return lhs === rhs || lhs.startsWith(rhs + "/");
+};
+/** The registered workspace a target path belongs to: the deepest root containing it, most recently used on ties. */
 function workspaceForPath(path: string, workspaces: Workspace[]) {
   let best: Workspace | undefined;
   for (const workspace of workspaces) {
@@ -176,21 +305,26 @@ function workspaceForPath(path: string, workspaces: Workspace[]) {
   return best;
 }
 /**
- * Workspaces this session used through DevSpace, most recently used first. A command that starts with `cd` into
- * another registered workspace counts for that workspace. Registrations whose folder is gone are skipped.
+ * Workspaces this session used through DevSpace or Desktop Commander, most recently used first.
+ * Registrations whose folder is gone are skipped.
  */
-export function sessionWorkspaces(timeline: unknown, workspaces: Workspace[]): Workspace[] {
+export function sessionWorkspaces(timeline: unknown, workspaces: Workspace[], options?: SessionTargetOptions): Workspace[] {
   const byId = new Map(workspaces.map((w) => [w.id, w]));
   const seen = new Set<string>(), result: Workspace[] = [];
-  for (const target of devspaceTargets(timeline).reverse()) {
-    const workspace = (target.path ? workspaceForPath(target.path, workspaces) : undefined) ?? byId.get(target.id);
-    if (workspace && !workspace.missing && !seen.has(workspace.id)) { seen.add(workspace.id); result.push(workspace); }
+  for (const target of sessionTargets(timeline, options).reverse()) {
+    const workspace = target.provider === "devspace"
+      ? (target.path ? workspaceForPath(target.path, workspaces) : undefined) ?? byId.get(target.id)
+      : workspaceForPath(target.path, workspaces);
+    if (workspace && !workspace.missing && !workspace.readOnly && !seen.has(workspace.id)) {
+      seen.add(workspace.id);
+      result.push(workspace);
+    }
   }
   return result;
 }
 /** Binding preference: the pin, then worktrees, then checkouts, each most recent first. */
-export function rankedWorkspaces(timeline: unknown, workspaces: Workspace[], pinned?: string): Workspace[] {
-  const used = sessionWorkspaces(timeline, workspaces);
+export function rankedWorkspaces(timeline: unknown, workspaces: Workspace[], pinned?: string, options?: SessionTargetOptions): Workspace[] {
+  const used = sessionWorkspaces(timeline, workspaces, options);
   const pin = used.filter((w) => w.id === pinned);
   return [...pin, ...used.filter((w) => w.id !== pinned && isWorktree(w)), ...used.filter((w) => w.id !== pinned && !isWorktree(w))];
 }
@@ -199,6 +333,6 @@ export function rankedWorkspaces(timeline: unknown, workspaces: Workspace[], pin
  * committing in a worktree does not move the review away from the PR. Without any worktree, the
  * latest checkout is used. A pinned workspace wins while the session still uses it.
  */
-export function suggestedWorkspace(timeline: unknown, workspaces: Workspace[], pinned?: string): string | null {
-  return rankedWorkspaces(timeline, workspaces, pinned)[0]?.id ?? null;
+export function suggestedWorkspace(timeline: unknown, workspaces: Workspace[], pinned?: string, options?: SessionTargetOptions): string | null {
+  return rankedWorkspaces(timeline, workspaces, pinned, options)[0]?.id ?? null;
 }

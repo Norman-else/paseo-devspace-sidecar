@@ -60,7 +60,7 @@ export type FileStatResult = z.infer<typeof fileStatResultSchema>;
 export const fileFindResultSchema = z.object({ matches: z.array(z.string()) });
 export type FileFindResult = z.infer<typeof fileFindResultSchema>;
 
-export const DEVSPACE_FILE_PANEL_ID = "paseo-devspace-sidecar/devspace-file";
+export const HOST_FILE_PANEL_ID = "paseo-host-desk/host-file";
 
 export const fileResolveInputSchema = z.object({
   agentId: z.string().max(200).optional(),
@@ -110,7 +110,7 @@ export const turnFilesTimelineSchema = z.object({
 });
 export type TurnFilesTimeline = z.infer<typeof turnFilesTimelineSchema>;
 
-export const devspaceFileParamsSchema = z.object({
+export const hostFileParamsSchema = z.object({
   agentId: z.string().min(1).max(200).optional(),
   workspaceId,
   workspaceRoot: z.string().max(4096).optional(),
@@ -121,7 +121,7 @@ export const devspaceFileParamsSchema = z.object({
   lineStart: z.number().int().positive().optional(),
   lineEnd: z.number().int().positive().optional(),
 });
-export type DevSpaceFileParams = z.infer<typeof devspaceFileParamsSchema>;
+export type HostFileParams = z.infer<typeof hostFileParamsSchema>;
 
 /** Join a project-host root with a workspace-relative path using the host's slash style. */
 export function joinHostPath(root: string, relPath?: string): string {

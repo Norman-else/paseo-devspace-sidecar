@@ -22,7 +22,7 @@ declare const MutationObserver: new (callback: () => void) => { observe(target: 
 // "thin" overrides the host's app-wide scrollbar width for the long diff list only.
 export const stableScrollbarStyle = Platform.OS === "web" ? ({ scrollbarGutter: "stable", scrollbarWidth: "thin" } as unknown as ViewStyle) : undefined;
 export const codeScopeProps = Platform.OS === "web" ? { dataSet: { pmono: "true" } } : {};
-export const selectionHandleProps = Platform.OS === "web" ? { dataSet: { devspaceSelectHandle: "true" } } : {};
+export const selectionHandleProps = Platform.OS === "web" ? { dataSet: { hostSelectHandle: "true" } } : {};
 export function readCodeAppearance(fallback: string): CodeAppearance {
   if (Platform.OS !== "web" || typeof window === "undefined") return codeAppearance(null, fallback);
   try {
@@ -84,7 +84,7 @@ export function installSelectionCursor(foreground: string, surface: string) {
   const safe = (color: string) => color.replace(/[^#a-zA-Z0-9().,% -]/g, "");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14" stroke="${safe(surface)}" stroke-width="4" stroke-linecap="round"/><path d="M10 3v14M3 10h14" stroke="${safe(foreground)}" stroke-width="1.5" stroke-linecap="round"/></svg>`;
   const style = document.createElement("style");
-  style.textContent = `[data-devspace-select-handle], [data-devspace-select-handle] * { cursor: url("data:image/svg+xml,${encodeURIComponent(svg)}") 10 10, crosshair !important; }`;
+  style.textContent = `[data-host-select-handle], [data-host-select-handle] * { cursor: url("data:image/svg+xml,${encodeURIComponent(svg)}") 10 10, crosshair !important; }`;
   document.head.appendChild(style);
   return () => style.remove();
 }
@@ -92,12 +92,12 @@ export function installSelectionCursor(foreground: string, surface: string) {
 
 type DismissEvent = { button?: number; key?: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: SelectionElement | null; preventDefault?(): void; stopPropagation?(): void; stopImmediatePropagation?(): void };
 export function popoverScopeProps(scope: string) {
-  return Platform.OS === "web" ? { dataSet: { devspacePopoverScope: scope } } : {};
+  return Platform.OS === "web" ? { dataSet: { hostPopoverScope: scope } } : {};
 }
 /** Observe outside actions without intercepting them or changing the diff's scroll position. */
 export function watchPopoverDismiss(scope: string, close: () => void) {
   if (Platform.OS !== "web" || typeof window === "undefined") return () => {};
-  const outside = (event: DismissEvent) => { if (event.target?.closest?.("[data-devspace-popover-scope]")?.dataset.devspacePopoverScope !== scope) close(); };
+  const outside = (event: DismissEvent) => { if (event.target?.closest?.("[data-host-popover-scope]")?.dataset.hostPopoverScope !== scope) close(); };
   const key = (event: DismissEvent) => { if (event.key === "Escape") { event.preventDefault?.(); event.stopPropagation?.(); close(); } };
   const listeners = [["pointerdown", outside, true], ["focusin", outside, true], ["keydown", key, true], ["resize", close, false], ["blur", close, false]] as const;
   for (const [name, listener, capture] of listeners) window.addEventListener(name, listener, capture);
@@ -111,7 +111,7 @@ export function watchSaveShortcut(save: () => void) {
   return () => window.removeEventListener("keydown", key, true);
 }
 
-/** Tag an open DevSpace file Markdown preview so relative links resolve inside that workspace. */
+/** Tag an open Host File Markdown preview so relative links resolve inside that workspace. */
 export function filePanelScopeProps(scope: {
   instId: string;
   agentId: string;
@@ -122,17 +122,17 @@ export function filePanelScopeProps(scope: {
   return Platform.OS === "web"
     ? {
         dataSet: {
-          devspaceFilePanel: scope.instId,
-          devspaceFileAgent: scope.agentId,
-          devspaceFileWorkspace: scope.paseoWorkspaceId,
-          devspaceFileSourceWs: scope.workspaceId,
-          devspaceFilePath: scope.path,
+          hostFilePanel: scope.instId,
+          hostFileAgent: scope.agentId,
+          hostFileWorkspace: scope.paseoWorkspaceId,
+          hostFileSourceWs: scope.workspaceId,
+          hostFilePath: scope.path,
         },
       }
     : {};
 }
 
-/** Tag a DevSpace-bound chat transcript container so capture-phase click interception stays strictly scoped. */
+/** Tag a host-bound chat transcript container so capture-phase click interception stays strictly scoped. */
 export function chatLinkAnchorProps(info: {
   instId: string;
   agentId: string;
@@ -142,10 +142,10 @@ export function chatLinkAnchorProps(info: {
   return Platform.OS === "web"
     ? {
         dataSet: {
-          devspaceChatInst: info.instId,
-          devspaceChatAgent: info.agentId,
-          devspaceChatWorkspace: info.paseoWorkspaceId,
-          devspaceChatRoots: JSON.stringify(info.roots),
+          hostChatInst: info.instId,
+          hostChatAgent: info.agentId,
+          hostChatWorkspace: info.paseoWorkspaceId,
+          hostChatRoots: JSON.stringify(info.roots),
         },
       }
     : {};
@@ -160,9 +160,9 @@ export function turnFilesScopeProps(info: {
   return Platform.OS === "web"
     ? {
         dataSet: {
-          devspaceTurnHost: info.hostId,
-          devspaceTurnAgent: info.agentId,
-          ...(info.paseoWorkspaceId ? { devspaceTurnWorkspace: info.paseoWorkspaceId } : {}),
+          hostTurnHost: info.hostId,
+          hostTurnAgent: info.agentId,
+          ...(info.paseoWorkspaceId ? { hostTurnWorkspace: info.paseoWorkspaceId } : {}),
         },
       }
     : {};

@@ -105,7 +105,7 @@ export class DevspaceLifecycle {
     // No await between the final busy check, lease and durable intent.
     if (this.busy(id) || this.closing.has(id)) throw new Error('Worktree is busy.');
     this.closing.add(id); this.runningSinceStart.add(requestId);
-    const job = { ...current, token, requestId, phase: 'closing', recoveryRef: `refs/paseo-devspace-sidecar/recovery/${id}`, error: null };
+    const job = { ...current, token, requestId, phase: 'closing', recoveryRef: `refs/paseo-host-desk/recovery/${id}`, error: null };
     this.state.jobs[requestId] = job; this.persist();
     void this.remove(job).catch(error => console.error('Cleanup journal needs inspection:', error instanceof Error ? error.message : 'unknown')); return this.publicJob(job);
   }
@@ -154,7 +154,7 @@ export class DevspaceLifecycle {
 
 export function installDevspaceLifecycle(runtime) {
   try {
-    const directory = process.env.PASEO_DEVSPACE_SIDECAR_HOME ?? join(homedir(), '.config', 'paseo-devspace-sidecar');
+    const directory = process.env.PASEO_HOST_DESK_HOME ?? join(homedir(), '.config', 'paseo-host-desk');
     const config = JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8'));
     if (config.mode !== 'local' || typeof config.token !== 'string' || config.token.length < 32) return;
     const engine = new DevspaceLifecycle(runtime, join(directory, 'cleanup-source'));
@@ -170,7 +170,7 @@ export function installDevspaceLifecycle(runtime) {
       return input;
     };
     // Review RPCs ride DevSpace's existing connection to this host, so a VPS needs no separate tunnel.
-    runtime.app.post('/__paseo-devspace/rpc', async (req, res) => {
+    runtime.app.post('/__paseo-host-desk/rpc', async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       if (!authorized(req)) return res.status(401).json({ error: 'Unauthorized.' });
       let input;
@@ -178,9 +178,9 @@ export function installDevspaceLifecycle(runtime) {
       try {
         const upstream = await fetch(`http://127.0.0.1:${config.port}/rpc`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(35000), headers: { Authorization: req.headers.authorization, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
         res.status(upstream.status).set('Content-Type', 'application/json').send(Buffer.from(await upstream.arrayBuffer()));
-      } catch { res.status(502).json({ error: "The project host's Paseo sidecar plugin is not running." }); }
+      } catch { res.status(502).json({ error: "The project host's Paseo Host Desk plugin is not running." }); }
     });
-    runtime.app.post('/__paseo-devspace/cleanup', async (req, res) => {
+    runtime.app.post('/__paseo-host-desk/cleanup', async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       if (!authorized(req)) return res.status(401).json({ error: 'Unauthorized.' });
       let input;
@@ -199,6 +199,6 @@ export function installDevspaceLifecycle(runtime) {
         res.status(409).json({ error: error instanceof Error ? error.message : 'Cleanup failed.', rejected: input?.op === 'cleanup-execute' });
       }
     });
-    console.log('Paseo DevSpace lifecycle adapter ready (1.1.1).');
+    console.log('Paseo Host Desk DevSpace lifecycle adapter ready (1.1.1).');
   } catch (error) { console.error('Paseo cleanup adapter unavailable:', error instanceof Error ? error.message : 'unknown'); }
 }

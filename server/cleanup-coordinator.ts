@@ -9,8 +9,8 @@ type PaseoAgent = Awaited<ReturnType<PaseoApi['agents']['list']>>['entries'][num
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { BridgeRequest } from '../shared/diff';
-import { devspaceWorkspaceIds, workspaceSchema } from '../shared/diff';
+import type { BridgeRequest, SessionTargetOptions } from '../shared/diff';
+import { desktopCommanderPaths, devspaceWorkspaceIds, sessionWorkspaces, workspaceSchema } from '../shared/diff';
 import { cleanupPreviewSchema, sourcePreviewSchema, sourceJobSchema, type CleanupPreview, type CleanupResult } from '../shared/cleanup';
 import { pullRequestResultSchema } from '../shared/pull-request';
 import { readPrivate, writePrivate } from './cleanup-store';
@@ -32,18 +32,33 @@ export class CleanupCoordinator {
     const value = JSON.parse((await exec(paseoCommand, ['agent','inspect',id,'--json'], { timeout: 15000, maxBuffer: 1024 * 1024, env: { ...process.env, PATH: [dirname(process.execPath), ...(paseoCommand === 'paseo' ? [] : [dirname(paseoCommand)]), process.env.PATH ?? ''].join(delimiter) } })).stdout);
     if (!Object.hasOwn(value, 'ParentAgentId')) throw new Error('Cannot verify the session hierarchy.');
     return value.ParentAgentId;
-  }) { this.state = readPrivate(path, { bindings: {}, plans: {}, jobs: {} }); }
+  }, private targetOptions: () => SessionTargetOptions | undefined = () => undefined) { this.state = readPrivate(path, { bindings: {}, plans: {}, jobs: {} }); }
   private save() { writePrivate(this.path, this.state); }
   close() { this.closed = true; }
   async observe(paseo: PaseoApi, agentId: string, parent?: string | null) {
     const ids = new Set(this.state.bindings[agentId]?.ids ?? []);
+    const options = this.targetOptions();
+    const pages: unknown[] = [];
+    const dcPaths = new Set<string>();
     let page = await paseo.agents.ref(agentId).timeline.refetch({ direction: 'tail', limit: 200 });
     for (let count = 0; ; count++) {
       if (page.error) throw new Error('Cannot verify this session history.');
+      pages.push(page);
       devspaceWorkspaceIds(page).forEach(id => ids.add(id));
+      desktopCommanderPaths(page, options).forEach(p => dcPaths.add(p));
       if (!page.hasOlder) break;
       if (!page.startCursor || count >= 99) throw new Error('Session history is too large to verify safely.');
       page = await paseo.agents.ref(agentId).timeline.refetch({ direction: 'before', cursor: page.startCursor, limit: 200 });
+    }
+    if (dcPaths.size > 0) {
+      try {
+        const registered = z.array(workspaceSchema).parse(await this.request({ op: 'register-paths', paths: [...dcPaths].slice(0, 32) }));
+        const catalog = z.array(workspaceSchema).parse(await this.request({ op: 'catalog' }));
+        const all = [...new Map([...catalog, ...registered].map(w => [w.id, w])).values()];
+        for (const p of pages) {
+          sessionWorkspaces(p, all, options).forEach(w => ids.add(w.id));
+        }
+      } catch { /* fallback to already-known workspace ids */ }
     }
     this.state.bindings[agentId] = { ids: [...ids], parent: parent === undefined ? await this.parentOf(agentId) : parent, complete: true }; this.save();
   }
@@ -177,6 +192,6 @@ export class CleanupCoordinator {
   assertCanOpen(agentId: string, purpose: string) {
     if (purpose === 'history') return;
     const job = Object.values(this.state.jobs).find(j => j.plan.affected.includes(agentId) && ['cleaning','unknown','archive_pending','done'].includes(j.result.phase));
-    if (job) throw new Error('This session references a closed or closing worktree. Read its history, or open a new session with a new DevSpace workspace.');
+    if (job) throw new Error('This session references a closed or closing worktree. Read its history, or open a new session with a new workspace.');
   }
 }

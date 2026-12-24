@@ -57,7 +57,7 @@ export function FileViewer({
   const [editing, setEditing] = useState<Editing | null>(null), [saving, setSaving] = useState(false), [conflict, setConflict] = useState(false), [revealing, setRevealing] = useState(false);
 
   const opened = useQuery({
-    queryKey: ["devspace-file", hostId, workspaceId, path],
+    queryKey: ["host-file", hostId, workspaceId, path],
     queryFn: () => readCall({ workspaceId, path }),
     enabled: !!path,
     refetchInterval: editing ? false : 10000,

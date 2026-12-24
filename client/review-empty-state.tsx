@@ -18,7 +18,7 @@ export function ReviewEmptyState({ kind, colors, compact, action }: { kind: Revi
   const { t } = useMessages(), [hover, setHover] = useState(false);
   const [title, description, icon] = messages[kind];
   const positive = kind === "synced" || kind === "clean" || kind === "reviewed";
-  return <ScrollView testID="devspace-review-empty" style={{ flex: 1, minWidth: 0, backgroundColor: colors.surface0 }} contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24 }}>
+  return <ScrollView testID="host-desk-review-empty" style={{ flex: 1, minWidth: 0, backgroundColor: colors.surface0 }} contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24 }}>
     <View style={{ alignItems: "center", maxWidth: 340, gap: 8 }}>
       <View style={{ marginBottom: 4 }}><Icon name={icon} size={28} color={positive ? colors.statusSuccess : colors.foregroundMuted} /></View>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, lineHeight: 23, fontWeight: "600", textAlign: "center" }}>{t(title)}</Text>

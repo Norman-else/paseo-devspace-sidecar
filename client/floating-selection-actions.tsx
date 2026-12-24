@@ -13,7 +13,7 @@ import { useMessages } from "./messages";
 export function FloatingSelectionActions({ colors, x, y, width, compact, onHeight, onExplain, onChange, onCopy, onClose }: { colors: Colors; x: NativeAnimated.Value; y: NativeAnimated.Value; width: number; compact: boolean; onHeight(height: number): void; onExplain(): void; onChange(): void; onCopy(): void; onClose(): void }) {
   const { t } = useMessages();
   const palette = codeReviewPalette(colors.surface0);
-  return <Animated.View testID="devspace-selection-actions" onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) onHeight(height); }}
+  return <Animated.View testID="host-desk-selection-actions" onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) onHeight(height); }}
     style={[{ position: "absolute", top: 0, left: 0, maxWidth: width, zIndex: 2, transform: [{ translateX: x }, { translateY: y }], padding: 3, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.raisedBorder, borderRadius: 8, elevation: 6 },
       Platform.OS === "web" ? ({ boxShadow: palette.shadow } as unknown as ViewStyle) : { shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } }]}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", alignContent: "center", gap: 2 }}>

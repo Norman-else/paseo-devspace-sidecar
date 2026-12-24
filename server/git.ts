@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir, hostname } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +9,9 @@ import { promisify } from "node:util";
 import type { BridgeRequest, ChangedFile, Review, ReviewFile, Snapshot, Workspace } from "../shared/diff";
 import { isWorktree, workspaceEmptyMessages, type WorkspaceEmptyReason } from "../shared/diff";
 import { isRelativeFile, isWithin, samePath } from "./paths";
+import { defaultDesktopCommanderConfigPath, defaultDevSpaceDatabasePath, readDesktopCommanderAllowedDirectories, type ProviderMode } from "./config";
+import { readPrivate, writePrivate } from "./cleanup-store";
+import { NativeGitCleanup } from "./native-worktree-cleanup";
 import { GitHubMerge } from "./github-merge";
 import type { MergeRequest } from "../shared/pr-merge";
 import { PullRequests } from "./pull-requests";
@@ -50,7 +54,17 @@ export function parsePorcelainStatus(raw: string) {
   // An upstream without ahead/behind counts no longer exists on the remote (for example after a merged PR deleted it).
   return { branch, upstream: tracked ? upstream : null, ahead: tracked ? ahead : 0, behind: tracked ? behind : 0, changed, conflicted };
 }
-type StoredWorkspace = { id: string; root: string; source_root: string | null; mode: string; base_sha: string | null; last_used_at: string };
+type StoredWorkspace = { id: string; root: string; source_root: string | null; mode: string; base_sha: string | null; last_used_at: string; provider?: "devspace" | "desktop-commander" };
+type DiscoveredStore = Record<string, { id: string; root: string; sourceRoot: string | null; mode: "direct" | "worktree"; lastUsedAt: string }>;
+const MAX_DISCOVERED = 200;
+
+function isForbiddenRepoRoot(realPath: string, realHome: string | null): boolean {
+  const clean = realPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!clean || clean === "/" || /^[A-Za-z]:$/.test(clean)) return true;
+  if (realHome && samePath(realPath, realHome)) return true;
+  return false;
+}
+
 export class LocalDiff {
   private reviews = new Map<string, { revision: string; promise: Promise<Review> }>();
   private github: PullRequests;
@@ -58,22 +72,260 @@ export class LocalDiff {
   private checkpoints: Checkpoints;
   private merger: GitHubMerge;
   private cleanup?: (input: BridgeRequest) => Promise<unknown>;
+  private nativeCleanup: NativeGitCleanup;
+  private provider: ProviderMode;
+  private databasePath?: string;
   private extraRoots: string[];
+  private projectRoots: string[];
+  private desktopCommanderConfigPath: string;
   private extraRootSalt: string;
+  private discoveredFile: string;
+  private discovered: DiscoveredStore;
   private pullCache = new Map<string, { expires: number; value: ReturnType<LocalDiff["readPullRequests"]> }>();
-  constructor(private databasePath: string, stateDirectory = join(homedir(), ".config/paseo-devspace-sidecar/reviews"), dependencies?: { github?: PullRequests; review?: GitHubReview; merger?: GitHubMerge; cleanup?: (input: BridgeRequest) => Promise<unknown>; extraRoots?: readonly string[]; extraRootSalt?: string }) {
+  constructor(
+    databasePath?: string,
+    stateDirectory = join(homedir(), ".config/paseo-host-desk/reviews"),
+    dependencies?: {
+      github?: PullRequests;
+      review?: GitHubReview;
+      merger?: GitHubMerge;
+      cleanup?: (input: BridgeRequest) => Promise<unknown>;
+      provider?: ProviderMode;
+      extraRoots?: readonly string[];
+      projectRoots?: readonly string[];
+      worktreeRoots?: readonly string[];
+      allowAnyLinkedWorktree?: boolean;
+      desktopCommanderConfigPath?: string;
+      discoveredFile?: string;
+      nativeCleanupDir?: string;
+      extraRootSalt?: string;
+    },
+  ) {
+    this.databasePath = databasePath;
+    this.provider = dependencies?.provider ?? "auto";
     this.cleanup = dependencies?.cleanup;
     this.extraRoots = [...(dependencies?.extraRoots ?? [])];
-    this.extraRootSalt = dependencies?.extraRootSalt ?? `${hostname()}\0${databasePath}`;
+    this.projectRoots = [...(dependencies?.projectRoots ?? [])];
+    this.desktopCommanderConfigPath = dependencies?.desktopCommanderConfigPath ?? defaultDesktopCommanderConfigPath();
+    this.extraRootSalt = dependencies?.extraRootSalt ?? `${hostname()}\0${databasePath ?? stateDirectory}`;
+    this.discoveredFile = dependencies?.discoveredFile ?? join(dirname(stateDirectory), "discovered-workspaces.json");
+    this.discovered = readPrivate<DiscoveredStore>(this.discoveredFile, {});
     this.merger = dependencies?.merger ?? new GitHubMerge();
-    this.github = dependencies?.github ?? new PullRequests(); this.githubReview = dependencies?.review ?? new GitHubReview(); this.checkpoints = new Checkpoints(stateDirectory);
+    this.github = dependencies?.github ?? new PullRequests();
+    this.githubReview = dependencies?.review ?? new GitHubReview();
+    this.checkpoints = new Checkpoints(stateDirectory);
+    this.nativeCleanup = new NativeGitCleanup(
+      dependencies?.nativeCleanupDir ?? join(dirname(stateDirectory), "cleanup-source"),
+      async (id) => {
+        const entry = this.discovered[id];
+        return entry ? { id: entry.id, root: entry.root, sourceRoot: entry.sourceRoot, mode: entry.mode, lastUsedAt: entry.lastUsedAt } : null;
+      },
+      (id) => {
+        if (this.discovered[id]) {
+          delete this.discovered[id];
+          writePrivate(this.discoveredFile, this.discovered);
+        }
+      },
+      { worktreeRoots: dependencies?.worktreeRoots, allowAnyLinkedWorktree: dependencies?.allowAnyLinkedWorktree },
+    );
+  }
+  private saveDiscovered() {
+    const entries = Object.values(this.discovered);
+    if (entries.length > MAX_DISCOVERED) {
+      entries
+        .sort((a, b) => a.lastUsedAt.localeCompare(b.lastUsedAt))
+        .slice(0, entries.length - MAX_DISCOVERED)
+        .forEach((old) => { delete this.discovered[old.id]; });
+    }
+    writePrivate(this.discoveredFile, this.discovered);
+  }
+  private devspaceRows(): StoredWorkspace[] {
+    if (this.provider === "desktop-commander") return [];
+    const dbPath = this.databasePath ?? defaultDevSpaceDatabasePath();
+    if (!dbPath || !existsSync(dbPath)) return [];
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;");
+      const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_sessions'").get();
+      if (!hasTable) return [];
+      const rows = db.prepare("SELECT id, root, source_root, mode, base_sha, last_used_at FROM workspace_sessions WHERE status = 'active' ORDER BY last_used_at DESC LIMIT 500").all() as StoredWorkspace[];
+      return rows.map((row) => ({ ...row, provider: "devspace" as const }));
+    } catch {
+      return [];
+    } finally {
+      db?.close();
+    }
+  }
+  private discoveredRows(): StoredWorkspace[] {
+    if (this.provider === "devspace") return [];
+    return Object.values(this.discovered)
+      .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))
+      .map((entry) => ({
+        id: entry.id,
+        root: entry.root,
+        source_root: entry.sourceRoot,
+        mode: entry.mode,
+        base_sha: null,
+        last_used_at: entry.lastUsedAt,
+        provider: "desktop-commander" as const,
+      }));
   }
   private rows(): StoredWorkspace[] {
-    const db = new DatabaseSync(this.databasePath, { readOnly: true });
+    return [...this.devspaceRows(), ...this.discoveredRows()];
+  }
+  private async allowedDiscoveryRoots(): Promise<string[]> {
+    const candidates = this.projectRoots.length
+      ? this.projectRoots
+      : await readDesktopCommanderAllowedDirectories(this.desktopCommanderConfigPath);
+    const out: string[] = [];
+    for (const dir of candidates) {
+      try {
+        const real = await realpath(dir);
+        if ((await stat(real)).isDirectory()) out.push(real);
+      } catch { /* ignore missing allowed directory */ }
+    }
+    return out;
+  }
+  private async nearestExistingDir(targetPath: string): Promise<string | null> {
+    let current = resolve(targetPath);
+    for (let depth = 0; depth < 16; depth++) {
+      try {
+        const info = await stat(current);
+        if (info.isDirectory()) return await realpath(current);
+        if (info.isFile()) return await realpath(dirname(current));
+      } catch { /* walk up */ }
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    return null;
+  }
+  private async inspectGitRoot(realDir: string, realHome: string | null): Promise<{ realRoot: string; mode: "direct" | "worktree"; sourceRoot: string | null } | null> {
+    let top: string;
     try {
-      db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;");
-      return db.prepare("SELECT id, root, source_root, mode, base_sha, last_used_at FROM workspace_sessions WHERE status = 'active' ORDER BY last_used_at DESC LIMIT 500").all() as StoredWorkspace[];
-    } finally { db.close(); }
+      top = await realpath((await git(realDir, ["rev-parse", "--show-toplevel"])).trim());
+    } catch {
+      return null;
+    }
+    if (isForbiddenRepoRoot(top, realHome)) return null;
+    let mode: "direct" | "worktree" = "direct";
+    let sourceRoot: string | null = null;
+    try {
+      const common = await realpath((await git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim());
+      const gitDir = await realpath((await git(top, ["rev-parse", "--absolute-git-dir"])).trim());
+      if (!samePath(common, gitDir)) {
+        mode = "worktree";
+        const entries = (await git(top, ["worktree", "list", "--porcelain", "-z"])).split("\0\0");
+        const firstLine = entries[0]?.split("\0").find((line) => line.startsWith("worktree "));
+        if (firstLine) {
+          const mainRoot = await realpath(firstLine.slice(9)).catch(() => firstLine.slice(9));
+          if (!samePath(mainRoot, top)) sourceRoot = mainRoot;
+        }
+      }
+    } catch { /* treat as direct checkout */ }
+    return { realRoot: top, mode, sourceRoot };
+  }
+  async registerPaths(paths: readonly string[]): Promise<Workspace[]> {
+    if (this.provider === "devspace" || !paths.length) return [];
+    const allowed = await this.allowedDiscoveryRoots();
+    const realHome = await realpath(homedir()).catch(() => null);
+    const devspaceByReal = new Map<string, StoredWorkspace>();
+    for (const row of this.devspaceRows()) {
+      try {
+        const r = await realpath(row.root);
+        devspaceByReal.set(process.platform === "win32" ? r.toLowerCase() : r, row);
+      } catch { /* ignore missing */ }
+    }
+    const found: Workspace[] = [];
+    const seenIds = new Set<string>();
+    let mutated = false;
+    for (const raw of paths.slice(0, 32)) {
+      const cleanRaw = raw.trim();
+      if (!cleanRaw || (!cleanRaw.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(cleanRaw))) continue;
+      const existingDir = await this.nearestExistingDir(cleanRaw);
+      if (!existingDir) continue;
+      if (allowed.length > 0 && !allowed.some((root) => isWithin(root, existingDir))) continue;
+      const gitInfo = await this.inspectGitRoot(existingDir, realHome);
+      if (!gitInfo) continue;
+      if (allowed.length > 0 && !allowed.some((root) => isWithin(root, gitInfo.realRoot))) continue;
+      const key = process.platform === "win32" ? gitInfo.realRoot.toLowerCase() : gitInfo.realRoot;
+      const existingDevspace = devspaceByReal.get(key);
+      if (existingDevspace) {
+        if (!seenIds.has(existingDevspace.id)) {
+          seenIds.add(existingDevspace.id);
+          found.push(await this.describe(existingDevspace));
+        }
+        continue;
+      }
+      const id = `ws_dc_${createHash("sha256").update(`${this.extraRootSalt}\0${gitInfo.realRoot}`).digest("hex").slice(0, 12)}`;
+      const now = new Date().toISOString();
+      this.discovered[id] = { id, root: gitInfo.realRoot, sourceRoot: gitInfo.sourceRoot, mode: gitInfo.mode, lastUsedAt: now };
+      mutated = true;
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        found.push(await this.describe({
+          id,
+          root: gitInfo.realRoot,
+          source_root: gitInfo.sourceRoot,
+          mode: gitInfo.mode,
+          base_sha: null,
+          last_used_at: now,
+          provider: "desktop-commander",
+        }));
+      }
+    }
+    if (mutated) this.saveDiscovered();
+    return found;
+  }
+  private async scanProjectRoots(): Promise<StoredWorkspace[]> {
+    if (this.provider === "devspace" || !this.projectRoots.length) return [];
+    const realHome = await realpath(homedir()).catch(() => null);
+    const out: StoredWorkspace[] = [];
+    const seen = new Set<string>();
+    const consider = async (dir: string) => {
+      const info = await this.inspectGitRoot(dir, realHome);
+      if (!info) return;
+      const key = process.platform === "win32" ? info.realRoot.toLowerCase() : info.realRoot;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const id = `ws_dc_${createHash("sha256").update(`${this.extraRootSalt}\0${info.realRoot}`).digest("hex").slice(0, 12)}`;
+      const existing = this.discovered[id];
+      const lastUsedAt = existing?.lastUsedAt ?? "";
+      this.discovered[id] = { id, root: info.realRoot, sourceRoot: info.sourceRoot, mode: info.mode, lastUsedAt };
+      out.push({
+        id,
+        root: info.realRoot,
+        source_root: info.sourceRoot,
+        mode: info.mode,
+        base_sha: null,
+        last_used_at: lastUsedAt,
+        provider: "desktop-commander",
+      });
+    };
+    for (const rawRoot of this.projectRoots) {
+      let realRoot: string;
+      try {
+        realRoot = await realpath(rawRoot);
+        if (!(await stat(realRoot)).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      if (existsSync(join(realRoot, ".git"))) {
+        await consider(realRoot);
+        continue;
+      }
+      try {
+        const entries = await readdir(realRoot, { withFileTypes: true });
+        for (const entry of entries.slice(0, 100)) {
+          if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+          const child = join(realRoot, entry.name);
+          if (existsSync(join(child, ".git"))) await consider(child);
+        }
+      } catch { /* ignore unreadable folder */ }
+    }
+    if (out.length) this.saveDiscovered();
+    return out;
   }
   private async describe(row: StoredWorkspace): Promise<Workspace> {
     let branch: string | null = null;
@@ -82,7 +334,18 @@ export class LocalDiff {
     let linked = false, missing = false;
     try { linked = (await lstat(join(row.root, ".git"))).isFile(); } catch { missing = !(await lstat(row.root).then(() => true, () => false)); }
     const worktree = row.mode === "worktree" || linked || isWorktree({ root: row.root, mode: row.mode });
-    return { id: row.id, root: row.root, sourceRoot: row.source_root, mode: row.mode, baseSha: row.base_sha, branch, lastUsedAt: row.last_used_at, worktree, ...(missing ? { missing } : {}) };
+    return {
+      id: row.id,
+      root: row.root,
+      sourceRoot: row.source_root,
+      mode: worktree ? "worktree" : row.mode,
+      baseSha: row.base_sha,
+      branch,
+      lastUsedAt: row.last_used_at,
+      worktree,
+      ...(missing ? { missing } : {}),
+      ...(row.provider ? { provider: row.provider } : {}),
+    };
   }
   private async extraWorkspaces(): Promise<Array<{ workspace: Workspace; realRoot: string }>> {
     if (!this.extraRoots.length) return [];
@@ -113,57 +376,74 @@ export class LocalDiff {
           branch: null,
           lastUsedAt: "",
           readOnly: true,
+          provider: "readonly",
         },
       });
     }
     return out;
   }
   async catalog(): Promise<Workspace[]> {
-    const stored = await Promise.all(this.rows().map((row) => this.describe(row)));
+    const devspace = await Promise.all(this.devspaceRows().map((row) => this.describe(row)));
+    const scannedProjectRows = await this.scanProjectRoots();
+    const discovered = await Promise.all(this.discoveredRows().map((row) => this.describe(row)));
+    const storedReal = new Set<string>();
+    const storedIds = new Set<string>();
+    const stored: Workspace[] = [];
+    for (const item of [...devspace, ...discovered, ...(await Promise.all(scannedProjectRows.map((row) => this.describe(row))))]) {
+      if (storedIds.has(item.id)) continue;
+      let realKey: string | null = null;
+      if (!item.missing) {
+        try {
+          const real = await realpath(item.root);
+          realKey = process.platform === "win32" ? real.toLowerCase() : real;
+        } catch { /* ignore */ }
+      }
+      if (item.provider === "desktop-commander" && item.missing) {
+        delete this.discovered[item.id];
+        continue;
+      }
+      if (realKey && storedReal.has(realKey) && item.provider === "desktop-commander") continue;
+      if (realKey) storedReal.add(realKey);
+      storedIds.add(item.id);
+      stored.push(item);
+    }
     const extras = await this.extraWorkspaces();
     if (!extras.length) return stored;
-    const storedReal = new Set<string>();
-    for (const item of stored) {
-      if (item.missing) continue;
-      try {
-        const real = await realpath(item.root);
-        storedReal.add(process.platform === "win32" ? real.toLowerCase() : real);
-      } catch { /* ignore */ }
-    }
     const filteredExtras = extras
       .filter(({ realRoot }) => !storedReal.has(process.platform === "win32" ? realRoot.toLowerCase() : realRoot))
       .map(({ workspace }) => workspace);
     return [...stored, ...filteredExtras];
   }
-  private async inspectWorkspace(id: string): Promise<{ status: "ready"; workspace: Workspace; root: string } | { status: "empty"; reason: WorkspaceEmptyReason }> {
+  private async inspectWorkspace(id: string): Promise<{ status: "ready"; workspace: Workspace; root: string; headSha: string } | { status: "empty"; reason: WorkspaceEmptyReason }> {
     const row = this.rows().find((candidate) => candidate.id === id);
     if (!row) return { status: "empty", reason: "missing" };
     let root: string;
     try { root = await realpath(row.root); }
     catch (error) {
       if (["ENOENT", "ENOTDIR"].includes(String((error as { code?: string }).code))) return { status: "empty", reason: "missing" };
-      throw new Error("Unable to access the DevSpace workspace folder.");
+      throw new Error("Unable to access the host workspace folder.");
     }
     let top: string;
     try { top = (await git(root, ["rev-parse", "--show-toplevel"])).trim(); }
     catch (error) {
       if (/not a git repository/i.test(String((error as { stderr?: string }).stderr))) return { status: "empty", reason: "not_git" };
-      throw new Error("Unable to read the DevSpace Git workspace.");
+      throw new Error("Unable to read the host Git workspace.");
     }
     if (!samePath(await realpath(top), root)) return { status: "empty", reason: "not_root" };
-    try { await git(root, ["rev-parse", "--verify", "HEAD^{commit}"]); }
+    let headSha: string;
+    try { headSha = (await git(root, ["rev-parse", "--verify", "HEAD^{commit}"])).trim(); }
     catch {
       try { await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]); }
       catch (error) {
         if ((error as { code?: number }).code === 1 && !String((error as { stderr?: string }).stderr ?? "").trim()) return { status: "empty", reason: "no_commits" };
       }
-      throw new Error("Unable to read the DevSpace Git workspace.");
+      throw new Error("Unable to read the host Git workspace.");
     }
-    return { status: "ready", workspace: await this.describe(row), root };
+    return { status: "ready", workspace: await this.describe(row), root, headSha };
   }
   async inspect(id: string) {
     const value = await this.inspectWorkspace(id);
-    return value.status === "ready" ? { status: "ready" as const, workspace: value.workspace } : value;
+    return value.status === "ready" ? { status: "ready" as const, workspace: value.workspace, headSha: value.headSha } : value;
   }
   private async workspace(id: string) {
     const value = await this.inspectWorkspace(id);
@@ -184,19 +464,19 @@ export class LocalDiff {
     try { root = await realpath(row.root); }
     catch (error) {
       if (["ENOENT", "ENOTDIR"].includes(String((error as { code?: string }).code))) throw new Error(workspaceEmptyMessages.missing);
-      throw new Error("Unable to access the DevSpace workspace folder.");
+      throw new Error("Unable to access the host workspace folder.");
     }
     let info;
     try { info = await stat(root); }
     catch (error) {
       if (["ENOENT", "ENOTDIR"].includes(String((error as { code?: string }).code))) throw new Error(workspaceEmptyMessages.missing);
-      throw new Error("Unable to access the DevSpace workspace folder.");
+      throw new Error("Unable to access the host workspace folder.");
     }
     if (!info.isDirectory()) throw new Error(workspaceEmptyMessages.missing);
     return { workspace: await this.describe(row), root, readOnly: false };
   }
-  private async ref(root: string, workspace: Workspace, comparison: Comparison, options: ReviewOptions = {}) {
-    const ref = comparison === "local" ? (await this.knownPr(workspace.id, options.prNumber)).pr.headSha : comparison === "task" ? workspace.baseSha : "HEAD";
+  private async ref(root: string, workspace: Workspace, comparison: Comparison, options: ReviewOptions & { baseSha?: string } = {}) {
+    const ref = comparison === "local" ? (await this.knownPr(workspace.id, options.prNumber)).pr.headSha : comparison === "task" ? (options.baseSha ?? workspace.baseSha) : "HEAD";
     if (!ref) throw new Error("This workspace has no task starting commit. Choose Uncommitted instead.");
     try { return (await git(root, ["rev-parse", "--verify", `${ref}^{commit}`])).trim(); }
     catch { throw new Error("The comparison commit is unavailable on the project host."); }
@@ -221,7 +501,7 @@ export class LocalDiff {
       return this.github.read({ root, branch: workspace.branch, mode: workspace.mode, remote: remote.trim(), localHeadSha: localHeadSha.trim() });
     } catch { return this.github.unavailable("request_failed"); }
   }
-  async snapshot(id: string, comparison: Comparison, options: ReviewOptions = {}): Promise<Snapshot> {
+  async snapshot(id: string, comparison: Comparison, options: ReviewOptions & { baseSha?: string } = {}): Promise<Snapshot> {
     if (options.since) return (await this.sinceReview(id, comparison, options)).snapshot;
     if (comparison === "pr") return (await this.prReview(id, options.prNumber)).snapshot;
     const { workspace, root } = await this.workspace(id);
@@ -265,7 +545,7 @@ export class LocalDiff {
     const revision = createHash("sha256").update(JSON.stringify([ref, visible, stamps, indexHash])).digest("hex");
     return { workspace, comparison, ref, revision, files: visible, totalFiles: files.size, capturedAt: new Date().toISOString(), ...(comparison === "local" ? { prNumber: options.prNumber } : {}) };
   }
-  async file(id: string, comparison: Comparison, path: string, options: ReviewOptions = {}) {
+  async file(id: string, comparison: Comparison, path: string, options: ReviewOptions & { baseSha?: string } = {}) {
     if (!isRelativeFile(path)) throw new Error("Invalid file path.");
     if (comparison === "pr" || options.since) {
       const review = options.since ? await this.sinceReview(id, comparison, options) : await this.prReview(id, options.prNumber);
@@ -279,11 +559,11 @@ export class LocalDiff {
     const { root } = await this.workspace(id);
     return this.readPatch(root, snapshot, file);
   }
-  async review(id: string, comparison: Comparison, options: ReviewOptions = {}): Promise<Review> {
+  async review(id: string, comparison: Comparison, options: ReviewOptions & { baseSha?: string } = {}): Promise<Review> {
     if (options.since) return this.sinceReview(id, comparison, options);
     if (comparison === "pr") return this.prReview(id, options.prNumber);
     const snapshot = await this.snapshot(id, comparison, options);
-    const key = `${id}:${comparison}:${options.prNumber ?? ""}`;
+    const key = `${id}:${comparison}:${options.prNumber ?? ""}:${options.baseSha ?? ""}`;
     const previous = this.reviews.get(key);
     if (previous?.revision === snapshot.revision) return previous.promise;
     const build = async () => {
@@ -388,11 +668,11 @@ export class LocalDiff {
     const detail = await this.githubReview.changes(root, result.repository, pr.number, pr.headSha);
     return this.contentAt(root, snapshot.headSha!, path, detail.headRepository);
   }
-  private async sinceReview(id: string, comparison: Comparison, options: ReviewOptions): Promise<Review> {
+  private async sinceReview(id: string, comparison: Comparison, options: ReviewOptions & { baseSha?: string }): Promise<Review> {
     const { root } = await this.workspace(id);
-    const baseOptions = { prNumber: options.prNumber };
+    const baseOptions = { prNumber: options.prNumber, ...(options.baseSha ? { baseSha: options.baseSha } : {}) };
     const current = await this.snapshot(id, comparison, baseOptions);
-    const key = `${id}:${comparison}:${options.prNumber ?? ""}:since:${options.since}`;
+    const key = `${id}:${comparison}:${options.prNumber ?? ""}:${options.baseSha ?? ""}:since:${options.since}`;
     const previous = this.reviews.get(key);
     if (previous?.revision === current.revision) return previous.promise;
     const build = async () => {
@@ -404,11 +684,11 @@ export class LocalDiff {
     if (this.reviews.size > 8) this.reviews.delete(this.reviews.keys().next().value!);
     return promise;
   }
-  async checkpoint(id: string, comparison: Comparison, agentId: string, prNumber?: number) {
+  async checkpoint(id: string, comparison: Comparison, agentId: string, prNumber?: number, baseSha?: string) {
     const { root } = await this.workspace(id);
-    const review = await this.review(id, comparison, { prNumber });
+    const review = await this.review(id, comparison, { prNumber, ...(baseSha ? { baseSha } : {}) });
     const point = await this.checkpoints.save(review, root, agentId, prNumber, (path) => this.targetContent(id, review.snapshot, path, { prNumber }));
-    if ((await this.snapshot(id, comparison, { prNumber })).revision !== review.snapshot.revision) throw new Error("Changes moved while saving the review point. Try again.");
+    if ((await this.snapshot(id, comparison, { prNumber, ...(baseSha ? { baseSha } : {}) })).revision !== review.snapshot.revision) throw new Error("Changes moved while saving the review point. Try again.");
     return point;
   }
   async context(input: Extract<BridgeRequest, { op: "context" }>) {
@@ -468,8 +748,17 @@ export class LocalDiff {
     return { ...local, remote, defaultBranch, aheadOfBase };
   }
   dispatch(input: BridgeRequest): Promise<unknown> {
-    if (input.op === "cleanup-preview" || input.op === "cleanup-execute" || input.op === "cleanup-status") { if (!this.cleanup) throw new Error("DevSpace lifecycle adapter is unavailable."); return this.cleanup(input); }
+    if (input.op === "cleanup-preview" || input.op === "cleanup-execute" || input.op === "cleanup-status") {
+      if (input.workspaceId.startsWith("ws_dc_")) {
+        if (input.op === "cleanup-preview") return this.nativeCleanup.preview(input.workspaceId);
+        if (input.op === "cleanup-execute") return this.nativeCleanup.execute(input.workspaceId, input.token, input.requestId);
+        return this.nativeCleanup.status(input.workspaceId, input.requestId);
+      }
+      if (!this.cleanup) throw new Error("DevSpace lifecycle adapter is unavailable.");
+      return this.cleanup(input);
+    }
     if (input.op === "catalog") return this.catalog();
+    if (input.op === "register-paths") return this.registerPaths(input.paths);
     if (input.op === "inspect") return this.inspect(input.workspaceId);
     if (input.op === "snapshot") return this.snapshot(input.workspaceId, input.comparison, input);
     if (input.op === "review") return this.review(input.workspaceId, input.comparison, input);
@@ -493,7 +782,7 @@ export class LocalDiff {
     if (input.op === "merge-pr") return this.mergePr(input);
     if (input.op === "merge-status") return this.mergeStatus(input.workspaceId, input.prNumber, input.requestId);
     if (input.op === "context") return this.context(input);
-    if (input.op === "checkpoint") return this.checkpoint(input.workspaceId, input.comparison, input.agentId, input.prNumber);
+    if (input.op === "checkpoint") return this.checkpoint(input.workspaceId, input.comparison, input.agentId, input.prNumber, input.baseSha);
     if (input.op === "threads") return this.discussions(input.workspaceId, input.prNumber);
     if (input.op === "check-detail") return this.checkDetail(input.workspaceId, input.prNumber, input.name, input.url);
     return this.file(input.workspaceId, input.comparison, input.path, input);

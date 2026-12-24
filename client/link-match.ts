@@ -58,9 +58,9 @@ function parseRoots(raw: string | null): string[] {
 /**
  * Pure DOM-tree matcher for desktop/web file link interception.
  * Strictly scopes matches to:
- * 1. `[data-devspace-file-panel]` belonging to `instId`
- * 2. `[data-testid="agent-chat-scroll"]` containing a matching `[data-devspace-chat-inst]`
- * 3. `[data-sidechat-panel-scope]` containing a DevSpace turn-files marker owned by `hostScope`
+ * 1. `[data-host-file-panel]` belonging to `instId`
+ * 2. `[data-testid="agent-chat-scroll"]` containing a matching `[data-host-chat-inst]`
+ * 3. `[data-sidechat-panel-scope]` containing a Host Desk turn-files marker owned by `hostScope`
  */
 export function findInterceptableLink(
   target: unknown,
@@ -89,14 +89,14 @@ export function findInterceptableLink(
   const parsed = parseFileTarget(rawHref, { decodeHref: !recognizedLink });
   if (!parsed) return null;
 
-  const filePanel = anchor.closest?.("[data-devspace-file-panel]") ?? null;
+  const filePanel = anchor.closest?.("[data-host-file-panel]") ?? null;
   if (filePanel) {
-    const panelInst = readData(filePanel, "data-devspace-file-panel", "devspaceFilePanel");
+    const panelInst = readData(filePanel, "data-host-file-panel", "hostFilePanel");
     if (panelInst !== instId) return null;
-    const agentId = readData(filePanel, "data-devspace-file-agent", "devspaceFileAgent") ?? "";
-    const paseoWorkspaceId = readData(filePanel, "data-devspace-file-workspace", "devspaceFileWorkspace");
-    const baseWorkspaceId = readData(filePanel, "data-devspace-file-source-ws", "devspaceFileSourceWs");
-    const basePath = readData(filePanel, "data-devspace-file-path", "devspaceFilePath");
+    const agentId = readData(filePanel, "data-host-file-agent", "hostFileAgent") ?? "";
+    const paseoWorkspaceId = readData(filePanel, "data-host-file-workspace", "hostFileWorkspace");
+    const baseWorkspaceId = readData(filePanel, "data-host-file-source-ws", "hostFileSourceWs");
+    const basePath = readData(filePanel, "data-host-file-path", "hostFilePath");
     if (!paseoWorkspaceId || !baseWorkspaceId || basePath === null) return null;
     return {
       agentId,
@@ -110,15 +110,15 @@ export function findInterceptableLink(
 
   const chatScroll = anchor.closest?.('[data-testid="agent-chat-scroll"]') ?? null;
   if (chatScroll) {
-    const marker = chatScroll.querySelector?.(`[data-devspace-chat-inst="${escapeAttrValue(instId)}"]`) ?? null;
+    const marker = chatScroll.querySelector?.(`[data-host-chat-inst="${escapeAttrValue(instId)}"]`) ?? null;
     if (!marker) return null;
-    if (readData(marker, "data-devspace-chat-inst", "devspaceChatInst") !== instId) return null;
+    if (readData(marker, "data-host-chat-inst", "hostChatInst") !== instId) return null;
 
-    const agentId = readData(marker, "data-devspace-chat-agent", "devspaceChatAgent");
-    const paseoWorkspaceId = readData(marker, "data-devspace-chat-workspace", "devspaceChatWorkspace");
+    const agentId = readData(marker, "data-host-chat-agent", "hostChatAgent");
+    const paseoWorkspaceId = readData(marker, "data-host-chat-workspace", "hostChatWorkspace");
     if (!agentId || !paseoWorkspaceId) return null;
 
-    const roots = parseRoots(readData(marker, "data-devspace-chat-roots", "devspaceChatRoots"));
+    const roots = parseRoots(readData(marker, "data-host-chat-roots", "hostChatRoots"));
     if (isLikelyRemoteSystemPath(parsed.path, roots)) return null;
 
     return {
@@ -131,11 +131,11 @@ export function findInterceptableLink(
 
   const sidechatPanel = anchor.closest?.("[data-sidechat-panel-scope]") ?? null;
   if (sidechatPanel && hostScope) {
-    const turnMarker = sidechatPanel.querySelector?.("[data-devspace-turn-workspace]") ?? null;
+    const turnMarker = sidechatPanel.querySelector?.("[data-host-turn-workspace]") ?? null;
     if (!turnMarker) return null;
-    const turnHostId = readData(turnMarker, "data-devspace-turn-host", "devspaceTurnHost");
-    const agentId = readData(turnMarker, "data-devspace-turn-agent", "devspaceTurnAgent");
-    const paseoWorkspaceId = readData(turnMarker, "data-devspace-turn-workspace", "devspaceTurnWorkspace");
+    const turnHostId = readData(turnMarker, "data-host-turn-host", "hostTurnHost");
+    const agentId = readData(turnMarker, "data-host-turn-agent", "hostTurnAgent");
+    const paseoWorkspaceId = readData(turnMarker, "data-host-turn-workspace", "hostTurnWorkspace");
     if (!agentId || !paseoWorkspaceId) return null;
     if (hostScope.hostId && turnHostId && hostScope.hostId !== turnHostId) return null;
     const ownsHost = Boolean(hostScope.hostId && turnHostId && hostScope.hostId === turnHostId);

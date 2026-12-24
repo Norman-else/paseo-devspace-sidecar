@@ -27,7 +27,7 @@ test('confirmed cleanup removes only the linked worktree, closes registration an
     const p = await f.engine.preview('ws_test'); assert.deepEqual(p.blockers,[]); const requestId = randomUUID();
     await f.engine.execute('ws_test',p.token,requestId); assert.equal((await f.wait(requestId)).phase,'done');
     await assert.rejects(access(f.tree)); assert.equal(f.db.prepare('SELECT status FROM workspace_sessions').get()!.status,'inactive');
-    assert.equal(git(f.repo,'rev-parse','task'),p.head); assert.equal(git(f.repo,'rev-parse','refs/paseo-devspace-sidecar/recovery/ws_test'),p.head);
+    assert.equal(git(f.repo,'rev-parse','task'),p.head); assert.equal(git(f.repo,'rev-parse','refs/paseo-host-desk/recovery/ws_test'),p.head);
     assert.ok(!git(f.repo,'worktree','list','--porcelain').includes(f.tree.replace(/\\/g,'/'))); await access(join(f.repo,'file.txt'));
     assert.equal((await f.engine.execute('ws_test',p.token,requestId)).phase,'done'); await assert.rejects(f.runtime.workspaces.getWorkspace('ws_test'),/closed/);
   } finally { await f.finish(); }

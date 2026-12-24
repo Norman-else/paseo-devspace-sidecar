@@ -75,7 +75,7 @@ const titles: Record<GitAction, string> = {
 };
 
 /** The instructions sent to the session's agent. The agent writes the commit message and PR description itself. */
-export function gitActionPrompt(action: GitAction, s: GitStatus, workspace: { id: string; root: string; worktree: boolean }, openPr?: number): string {
+export function gitActionPrompt(action: GitAction, s: GitStatus, workspace: { id: string; root: string; worktree: boolean; provider?: "devspace" | "desktop-commander" | "readonly" }, openPr?: number): string {
   const remote = s.remote ?? "origin", base = s.defaultBranch ?? "the default branch", unpushed = unpushedCommits(s);
   const direct = isDirectAction(action), branch = action.startsWith("branch-"), commit = branch ? s.changed > 0 : action.startsWith("commit");
   const push = action !== "commit" && action !== "branch-commit" && action !== "commit-base", pr = action.endsWith("-pr") || action === "pr";
@@ -88,14 +88,21 @@ export function gitActionPrompt(action: GitAction, s: GitStatus, workspace: { id
   if (push && direct) steps.push(`Bring ${base} up to date first with \`git pull --rebase ${remote} ${base}\`, run the relevant tests again if that pulled anything in, then push with \`git push ${remote} ${base}\`. If the rebase hits conflicts, stop and ask me. This goes to ${base} without a pull request and starts its CI pipeline.`);
   else if (push) steps.push(`Push the branch to ${remote} and set its upstream with \`git push -u ${remote} HEAD\`. If the push is rejected because the remote branch moved, rebase onto it and push again once. If that hits conflicts, stop and ask me.`);
   if (pr) steps.push(`Open a pull request into ${base} with \`gh pr create\`. Write the title and description yourself from the commits, the diff and this conversation: what changed and why, how it was tested, and what reviewers should look at. Use the repository's pull request template if it has one, and reference the ticket if there is one.`);
+  const isDesktopCommander = workspace.provider === "desktop-commander" || workspace.id.startsWith("ws_dc_");
+  const workspaceLine = isDesktopCommander
+    ? `Host workspace: ${workspace.root} (${workspace.worktree ? "worktree" : "checkout"})`
+    : `DevSpace workspace_id: ${workspace.id} (${workspace.worktree ? "worktree" : "checkout"} at ${workspace.root})`;
+  const toolLine = isDesktopCommander
+    ? `Run every git and gh command in ${workspace.root} through Desktop Commander MCP tools. Do not touch other checkouts or branches.`
+    : `Run every git and gh command through the DevSpace MCP tools with workspace_id ${workspace.id}. Do not touch other checkouts or branches.`;
   return [
-    `[DevSpace Desk] ${titles[action]}`,
+    `[Host Desk] ${titles[action]}`,
     "",
-    `DevSpace workspace_id: ${workspace.id} (${workspace.worktree ? "worktree" : "checkout"} at ${workspace.root})`,
+    workspaceLine,
     `Branch: ${s.branch ?? "detached HEAD"}; base branch: ${base}; push remote: ${s.remote ?? "none"}`,
     `Current state: ${state.join(", ")}.`,
     "",
-    `Run every git and gh command through the DevSpace MCP tools with workspace_id ${workspace.id}. Do not touch other checkouts or branches.`,
+    toolLine,
     ...steps.map((step, index) => `${index + 1}. ${step}`),
     "",
     `${direct ? "Do not force-push or rewrite pushed history." : `Do not merge, force-push, rewrite pushed history, or push to ${base}.`}${push ? "" : " Do not push."} When you are done, reply with the commit hash(es)${pr ? " and the pull request link" : ""}.`,

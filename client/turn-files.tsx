@@ -4,8 +4,8 @@ import { useAgent, usePaseo, useWorkspaceLayout, type PluginTimelineItemProps } 
 import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import { disambiguateFileLabels } from "../shared/file-links";
-import { DEVSPACE_FILE_PANEL_ID, type turnFilesTimelineSchema, type TurnFileItem } from "../shared/files";
-import type { DevSpaceBindingStore } from "./binding-store";
+import { HOST_FILE_PANEL_ID, type turnFilesTimelineSchema, type TurnFileItem } from "../shared/files";
+import type { HostBindingStore } from "./binding-store";
 import { FileTypeIcon } from "./file-icon";
 import { useMessages } from "./messages";
 import type { Colors } from "./review-ui";
@@ -80,7 +80,7 @@ function FileChip({
  * working on every Paseo platform via official timeline rendering APIs.
  */
 export function createTurnFilesRenderer(
-  store: DevSpaceBindingStore,
+  store: HostBindingStore,
   registerToast?: (toast: ToastApi) => () => void,
   registerHostId?: (hostId: string) => void,
 ): ComponentType<PluginTimelineItemProps<z.output<typeof turnFilesTimelineSchema>>> {
@@ -157,7 +157,7 @@ export function createTurnFilesRenderer(
       try {
         workspaceLayout.open(
           {
-            panelId: DEVSPACE_FILE_PANEL_ID,
+            panelId: HOST_FILE_PANEL_ID,
             params: {
               agentId,
               workspaceId: file.workspaceId,
@@ -173,14 +173,14 @@ export function createTurnFilesRenderer(
           { placement: { type: "beside" } },
         );
       } catch (error) {
-        console.error("[DevSpace Diff] Failed to open turn file tab:", file.path, error);
+        console.error("[Host Desk] Failed to open turn file tab:", file.path, error);
         toast.error(t("fileResolveFailed", { path: file.path }));
       }
     };
 
     return (
       <View
-        testID="devspace-turn-files"
+        testID="host-turn-files"
         {...turnFilesScopeProps({ hostId: host.id, agentId, paseoWorkspaceId: workspaceId })}
         style={{
           flexDirection: "row",

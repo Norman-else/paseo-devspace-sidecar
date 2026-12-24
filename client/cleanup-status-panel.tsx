@@ -10,7 +10,7 @@ import { useMessages } from './messages';
 /** Workspace-scoped so archive retries remain reachable after the last agent closes. */
 export function CleanupStatusPanel({ host, workspaceId, theme }: PluginWorkspacePanelProps) {
   const { t } = useMessages(), call = useRpc(cleanupReceiptRpc), [open, setOpen] = useState(true);
-  const query = useQuery({ queryKey: ['devspace-workspace-cleanup', host.id, workspaceId], queryFn: () => call({ paseoWorkspaceId: workspaceId }), retry: false, refetchInterval: 3000 });
+  const query = useQuery({ queryKey: ['host-desk-workspace-cleanup', host.id, workspaceId], queryFn: () => call({ paseoWorkspaceId: workspaceId }), retry: false, refetchInterval: 3000 });
   const receipt = query.data?.cleanup, colors = theme.colors;
   return <View style={{ flex: 1, backgroundColor: colors.surface0, padding: 20, gap: 12 }}>
     <Text style={{ fontSize: 15, fontWeight: '600', color: colors.foreground }}>{t('cleanupStatusTitle')}</Text>

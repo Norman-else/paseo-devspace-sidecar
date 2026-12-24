@@ -14,6 +14,6 @@ export function useScrollContentWidth(viewportWidth: number) {
     width: measured?.viewportWidth === viewportWidth ? Math.min(available, measured.width) : available,
     // This stretches inside the scroll content, after its real scrollbar gutter and padding.
     // Zero height preserves all virtual row offsets and sticky-header transitions.
-    sizer: <View testID="devspace-scroll-content-sizer" onLayout={onLayout} pointerEvents="none" accessible={false} style={{ alignSelf: "stretch", height: 0 }} />,
+    sizer: <View testID="host-scroll-content-sizer" onLayout={onLayout} pointerEvents="none" accessible={false} style={{ alignSelf: "stretch", height: 0 }} />,
   };
 }

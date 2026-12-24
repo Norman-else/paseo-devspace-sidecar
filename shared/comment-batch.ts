@@ -17,7 +17,7 @@ function cleanBody(body: string, limit: number) {
  * Instructions for handing several review threads to the session's agent at once. The agent judges each comment,
  * fixes the valid ones, commits and pushes to the PR branch, and reports per comment.
  */
-export function commentBatchPrompt(threads: ReviewThread[], context: { prNumber: number; headBranch: string; baseBranch: string; headSha: string; workspace: { id: string; root: string; worktree: boolean } }): string {
+export function commentBatchPrompt(threads: ReviewThread[], context: { prNumber: number; headBranch: string; baseBranch: string; headSha: string; workspace: { id: string; root: string; worktree: boolean; provider?: "devspace" | "desktop-commander" | "readonly" } }): string {
   const perComment = Math.max(600, Math.floor(TOTAL_BUDGET / Math.max(1, threads.reduce((sum, thread) => sum + thread.comments.length, 0))));
   const blocks = threads.map((thread, index) => {
     const location = `${thread.path}${thread.line ? `:${thread.startLine && thread.startLine !== thread.line ? `${thread.startLine}-` : ""}${thread.line}` : ""}`;
@@ -26,11 +26,18 @@ export function commentBatchPrompt(threads: ReviewThread[], context: { prNumber:
     return `### Comment ${index + 1}: ${location} (${flags})\nThread ID: ${thread.id}\n${comments}\nLink: ${thread.comments[0]?.url ?? ""}`;
   });
   const { prNumber, headBranch, baseBranch, headSha, workspace } = context;
+  const isDesktopCommander = workspace.provider === "desktop-commander" || workspace.id.startsWith("ws_dc_");
+  const workspaceLine = isDesktopCommander
+    ? `Host workspace: ${workspace.root} (${workspace.worktree ? "worktree" : "checkout"}). The PR head on GitHub is ${headSha.slice(0, 12)}.`
+    : `DevSpace workspace_id: ${workspace.id} (${workspace.worktree ? "worktree" : "checkout"} at ${workspace.root}). The PR head on GitHub is ${headSha.slice(0, 12)}.`;
+  const toolLine = isDesktopCommander
+    ? `Run every git and gh command in ${workspace.root} through Desktop Commander MCP tools. Do not touch other checkouts or branches.`
+    : `Run every git and gh command through the DevSpace MCP tools with workspace_id ${workspace.id}. Do not touch other checkouts or branches.`;
   return [
-    `[DevSpace Desk] Address ${threads.length} review comment${threads.length === 1 ? "" : "s"} on PR #${prNumber} (${headBranch} → ${baseBranch}).`,
+    `[Host Desk] Address ${threads.length} review comment${threads.length === 1 ? "" : "s"} on PR #${prNumber} (${headBranch} → ${baseBranch}).`,
     "",
-    `DevSpace workspace_id: ${workspace.id} (${workspace.worktree ? "worktree" : "checkout"} at ${workspace.root}). The PR head on GitHub is ${headSha.slice(0, 12)}.`,
-    `Run every git and gh command through the DevSpace MCP tools with workspace_id ${workspace.id}. Do not touch other checkouts or branches.`,
+    workspaceLine,
+    toolLine,
     "",
     "For each comment below:",
     "1. Check whether it still applies to the current code. Some may be outdated, already fixed, or wrong.",

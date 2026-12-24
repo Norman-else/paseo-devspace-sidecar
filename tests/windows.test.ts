@@ -25,7 +25,7 @@ test("Windows path checks handle drive letters, slash styles and UNC while rejec
 test("Windows connection plan keeps Linux remote paths and separate loopback-only forwards", () => {
   const options = windowsOptions(["my-vps", "--forward-mcp", "--database-path", "D:\\开发 项目\\devspace.sqlite"]);
   assert.equal(options.diffPort, 17678); assert.equal(options.mcpPort, 17676);
-  assert.equal(remoteProjectPath("/home/ubuntu"), "/home/ubuntu/PersonalRepos/paseo-devspace-sidecar");
+  assert.equal(remoteProjectPath("/home/ubuntu"), "/home/ubuntu/PersonalRepos/paseo-host-desk");
   const args = sshArguments({ ...options, localDiffPort: 7677 });
   assert.ok(args.includes("127.0.0.1:17678:127.0.0.1:7677"));
   assert.ok(args.includes("127.0.0.1:17676:127.0.0.1:7676"));
@@ -63,7 +63,7 @@ test("Windows provisioning merges the VPS source without overwriting Mac credent
   const directory = await mkdtemp(join(tmpdir(), "sidecar-remote-config-"));
   const old = { mode: "remote", endpoint: "http://127.0.0.1:17677", token: "m".repeat(40), custom: "keep" };
   const source = { name: "windows-fixture", endpoint: "http://127.0.0.1:17678", token: "w".repeat(40) };
-  const configPath = join(directory, ".config", "paseo-devspace-sidecar", "config.json");
+  const configPath = join(directory, ".config", "paseo-host-desk", "config.json");
   const run = (input: object) => new Promise<void>((resolve, reject) => {
     // Inject only the isolated test directory; production always uses the authenticated VPS user's home.
     const code = configureRemoteScript.replace("home=pathlib.Path.home()", "home=pathlib.Path(sys.argv[1])");
@@ -76,7 +76,7 @@ test("Windows provisioning merges the VPS source without overwriting Mac credent
   try {
     await mkdir(join(directory, ".paseo"), { recursive: true });
     await writeFile(join(directory, ".paseo", "config.json"), JSON.stringify({ pluginsEnabled: true }));
-    await mkdir(join(directory, ".config", "paseo-devspace-sidecar"), { recursive: true });
+    await mkdir(join(directory, ".config", "paseo-host-desk"), { recursive: true });
     await writeFile(configPath, JSON.stringify(old));
     await run({ source }); await run({ source });
     const merged = JSON.parse(await readFile(configPath, "utf8"));

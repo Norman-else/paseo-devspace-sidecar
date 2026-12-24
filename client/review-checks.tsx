@@ -16,7 +16,7 @@ export function ReviewChecks({ workspaceId, number, headSha, checks, colors, onF
   const rank = { failed: 0, pending: 1, unknown: 2, passed: 3, skipped: 4 };
   const entries = [...checks.entries].sort((a, b) => rank[a.state] - rank[b.state]);
   const entry = entries.find((item) => `${item.name}:${item.url}` === selected);
-  const detail = useQuery({ queryKey: ["devspace-check-detail", workspaceId, number, headSha, entry?.name, entry?.url], enabled: !!entry, queryFn: () => call({ workspaceId, prNumber: number, name: entry!.name, url: entry!.url }), retry: false, staleTime: 30000 });
+  const detail = useQuery({ queryKey: ["host-desk-check-detail", workspaceId, number, headSha, entry?.name, entry?.url], enabled: !!entry, queryFn: () => call({ workspaceId, prNumber: number, name: entry!.name, url: entry!.url }), retry: false, staleTime: 30000 });
   const tone = (state: Checks["entries"][number]["state"]) => state === "failed" ? colors.statusDanger : state === "passed" ? colors.statusSuccess : state === "pending" ? colors.statusWarning : colors.foregroundMuted;
   const statusLabel = { passed: "checkPassed", failed: "checkFailed", pending: "checkPending", skipped: "checkSkipped", unknown: "checkUnknown" } as const;
   const height = compact ? 44 : 36;

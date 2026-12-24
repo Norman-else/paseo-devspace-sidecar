@@ -27,7 +27,7 @@ export function PullRequestStatus({ result, loading, error, colors, compact = fa
   if (result.status === "none") return null;
   const active = result.pullRequests.find((pr) => pr.number === selectedNumber) ?? result.pullRequests[0];
   if (!active) return null;
-  return <View style={{ paddingHorizontal: 12, paddingVertical: 10, gap: 6, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 10 }} testID="devspace-pull-request-status">
+  return <View style={{ paddingHorizontal: 12, paddingVertical: 10, gap: 6, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 10 }} testID="host-desk-pull-request-status">
     {result.pullRequests.length > 1 ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingBottom: 2 }}>
       {result.pullRequests.map((pr) => <Pressable key={pr.number} accessibilityRole="button" accessibilityLabel={t("prSelect", { number: pr.number })} accessibilityState={{ selected: active.number === pr.number }}
         onPress={() => onSelect?.(pr.number)} style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 4, backgroundColor: active.number === pr.number ? colors.surface2 : colors.surface1 }}>
@@ -88,17 +88,17 @@ function BranchComparison({ source, target, colors }: { source: string; target: 
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer); }, [copied]);
   const copy = () => { void copyText(source).then(() => { setCopied(true); toast.show(t("branchCopied")); }).catch(() => toast.error(t("branchCopyFailed"))); };
   const showFull = (hover || pinned) && source.length > 24;
-  return <View testID="devspace-branch-comparison" accessible accessibilityLabel={t("prBranchDirection", { source, target })} style={{ position: "relative", flexDirection: "row", alignItems: "center", maxWidth: "100%", minHeight: 24, paddingLeft: 2, paddingRight: 8, gap: 4, borderRadius: 4, backgroundColor: colors.surface1 }}>
-    <Pressable testID="devspace-copy-branch" accessibilityRole="button" accessibilityLabel={t("copyBranch")} onPress={copy} onHoverIn={() => setCopyHover(true)} onHoverOut={() => setCopyHover(false)}
+  return <View testID="host-desk-branch-comparison" accessible accessibilityLabel={t("prBranchDirection", { source, target })} style={{ position: "relative", flexDirection: "row", alignItems: "center", maxWidth: "100%", minHeight: 24, paddingLeft: 2, paddingRight: 8, gap: 4, borderRadius: 4, backgroundColor: colors.surface1 }}>
+    <Pressable testID="host-desk-copy-branch" accessibilityRole="button" accessibilityLabel={t("copyBranch")} onPress={copy} onHoverIn={() => setCopyHover(true)} onHoverOut={() => setCopyHover(false)}
       style={{ width: 22, height: 22, alignItems: "center", justifyContent: "center", borderRadius: 3, backgroundColor: copyHover ? colors.surface2 : "transparent" }}>
       <Icon name={copied ? "Check" : "Copy"} size={12} color={copied ? colors.statusSuccess : colors.foregroundMuted} />
     </Pressable>
     <Pressable onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)} onLongPress={() => setPinned(true)} onPressOut={() => setPinned(false)} style={{ flexShrink: 1, minWidth: 0 }}>
-      <Text testID="devspace-source-branch" selectable numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontFamily, fontSize: 12, lineHeight: 18, fontWeight: "500" }}>{source}</Text>
+      <Text testID="host-desk-source-branch" selectable numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontFamily, fontSize: 12, lineHeight: 18, fontWeight: "500" }}>{source}</Text>
     </Pressable>
     <Text style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>→</Text>
-    <Text testID="devspace-base-branch" selectable numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 0, maxWidth: 112, color: colors.foregroundMuted, fontFamily, fontSize: 12, lineHeight: 18 }}>{target}</Text>
-    {showFull ? <View testID="devspace-branch-popover" pointerEvents="none" style={{ position: "absolute", top: "100%", right: 0, marginTop: 4, zIndex: 40, maxWidth: 420, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 4, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, boxShadow: "0 4px 14px rgba(0,0,0,0.25)" }}>
+    <Text testID="host-desk-base-branch" selectable numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 0, maxWidth: 112, color: colors.foregroundMuted, fontFamily, fontSize: 12, lineHeight: 18 }}>{target}</Text>
+    {showFull ? <View testID="host-desk-branch-popover" pointerEvents="none" style={{ position: "absolute", top: "100%", right: 0, marginTop: 4, zIndex: 40, maxWidth: 420, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 4, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, boxShadow: "0 4px 14px rgba(0,0,0,0.25)" }}>
       <Text style={{ color: colors.foreground, fontFamily, fontSize: 12, lineHeight: 18 }}>{source}</Text>
     </View> : null}
   </View>;
