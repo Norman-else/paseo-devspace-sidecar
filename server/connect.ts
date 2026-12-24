@@ -1,0 +1,541 @@
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { z } from "zod";
+import {
+  buildManualTunnelCommand,
+  encodePairingBundle,
+  parsePairingBundle,
+  suggestedEndpointForBundle,
+  validateLoopbackEndpoint,
+  type ConnectStatus,
+  type SourceHealth,
+} from "../shared/connect";
+import { workspaceSchema, type BridgeRequest } from "../shared/diff";
+import { remoteRequest } from "./bridge";
+import {
+  defaultDesktopCommanderConfigPath,
+  defaultDevSpaceDatabasePath,
+  saveConfig,
+  type Config,
+  type RemoteSource,
+} from "./config";
+// @ts-expect-error ESM script helper
+import { configureRemoteScript, installTaskScript, shellQuote, taskArguments } from "../scripts/windows-support.mjs";
+
+const exec = promisify(execFile);
+const SSH_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function normalizedPlatform(): "darwin" | "win32" | "linux" {
+  if (process.platform === "darwin") return "darwin";
+  if (process.platform === "win32") return "win32";
+  return "linux";
+}
+
+export function defaultSourceName(platform: "darwin" | "win32" | "linux" = normalizedPlatform(), host: string = hostname()): string {
+  const prefix = platform === "darwin" ? "mac" : platform === "win32" ? "windows" : "linux";
+  const cleanHost = host.replace(/\.local$/i, "").replace(/[^a-zA-Z0-9._-]/g, "-") || "host";
+  return `${prefix}-${cleanHost}`.slice(0, 80);
+}
+
+export async function probeDevSpaceAdapter(devspaceEndpoint?: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const endpoint = (devspaceEndpoint ?? "http://127.0.0.1:7676").replace(/\/+$/, "");
+    const response = await fetch(`${endpoint}/__paseo-host-desk/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: controller.signal,
+    });
+    return response.status !== 404;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function testRemoteSource(
+  source: { name: string; endpoint: string; token: string },
+  timeoutMs = 8000,
+): Promise<SourceHealth> {
+  const started = Date.now();
+  try {
+    const raw = await remoteRequest(source, { op: "catalog" }, timeoutMs);
+    const workspaces = z.array(workspaceSchema).parse(raw);
+    const active = workspaces.filter((w) => !w.missing && !w.readOnly);
+    const providers = [...new Set(active.map((w) => w.provider).filter((p): p is NonNullable<typeof p> => Boolean(p)))].sort();
+    return {
+      name: source.name,
+      endpoint: source.endpoint,
+      ok: true,
+      workspaceCount: active.length,
+      providers,
+      latencyMs: Date.now() - started,
+    };
+  } catch (error) {
+    return {
+      name: source.name,
+      endpoint: source.endpoint,
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: error instanceof Error ? error.message : "Unable to connect to the project host bridge.",
+    };
+  }
+}
+
+export async function testLocalBridge(
+  config: Extract<Config, { mode: "local" }>,
+  dispatch: (input: BridgeRequest) => Promise<unknown>,
+): Promise<SourceHealth> {
+  const started = Date.now();
+  const endpoint = `http://127.0.0.1:${config.port}`;
+  const name = config.sourceName ?? defaultSourceName();
+  try {
+    const workspaces = z.array(workspaceSchema).parse(await dispatch({ op: "catalog" }));
+    const active = workspaces.filter((w) => !w.missing && !w.readOnly);
+    const providers = [...new Set(active.map((w) => w.provider).filter((p): p is NonNullable<typeof p> => Boolean(p)))].sort();
+    return {
+      name,
+      endpoint,
+      ok: true,
+      workspaceCount: active.length,
+      providers,
+      latencyMs: Date.now() - started,
+    };
+  } catch (error) {
+    return {
+      name,
+      endpoint,
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: error instanceof Error ? error.message : "Local Host Desk bridge is unavailable.",
+    };
+  }
+}
+
+export async function buildConnectStatus(config: Config, bridgeRunning: boolean): Promise<ConnectStatus> {
+  const platform = normalizedPlatform();
+  const dbPath = config.mode === "local" ? (config.databasePath ?? defaultDevSpaceDatabasePath()) : defaultDevSpaceDatabasePath();
+  const dcPath = config.mode === "local"
+    ? (config.desktopCommanderConfigPath ?? defaultDesktopCommanderConfigPath())
+    : defaultDesktopCommanderConfigPath();
+  const devspaceDb = Boolean(dbPath && existsSync(dbPath));
+  const desktopCommanderConfig = Boolean(dcPath && existsSync(dcPath));
+  const devspaceAdapter = config.mode === "local" ? await probeDevSpaceAdapter(config.devspaceEndpoint) : false;
+
+  const sources = config.mode === "remote"
+    ? [
+        { index: 0, name: config.name ?? "Primary host", endpoint: config.endpoint, primary: true },
+        ...config.additionalSources.map((src, i) => ({
+          index: i + 1,
+          name: src.name ?? `Host ${i + 2}`,
+          endpoint: src.endpoint,
+          primary: false,
+        })),
+      ]
+    : [];
+
+  return {
+    mode: config.mode,
+    hostname: hostname(),
+    platform,
+    bridgeRunning,
+    ...(config.mode === "local"
+      ? {
+          localPort: config.port,
+          sourceName: config.sourceName ?? defaultSourceName(platform),
+          provider: config.provider,
+        }
+      : {}),
+    detected: {
+      devspaceDb,
+      devspaceAdapter,
+      desktopCommanderConfig,
+    },
+    desktopCommanderServers: [...(config.desktopCommanderServers ?? [])],
+    sources,
+    canAutoSetupTunnel: config.mode === "local" && (platform === "darwin" || platform === "win32"),
+  };
+}
+
+export async function buildPairingBundleResponse(
+  config: Config,
+  options?: { remotePort?: number; forceTunnel?: boolean },
+) {
+  if (config.mode !== "local") {
+    throw new Error("Pairing codes can only be generated on the local computer hosting your code.");
+  }
+  const platform = normalizedPlatform();
+  const adapterReady = !options?.forceTunnel && (await probeDevSpaceAdapter(config.devspaceEndpoint));
+  const suggestedRemotePort = options?.remotePort ?? (adapterReady ? 7676 : platform === "win32" ? 17678 : 17677);
+  const sourceName = config.sourceName ?? defaultSourceName(platform);
+  const bundle = encodePairingBundle({
+    v: 1,
+    name: sourceName,
+    platform,
+    localPort: config.port,
+    suggestedRemotePort,
+    devspaceAdapterReady: adapterReady,
+    token: config.token,
+  });
+  return {
+    bundle,
+    localPort: config.port,
+    suggestedRemotePort,
+    devspaceAdapterReady: adapterReady,
+    sourceName,
+    manualTunnelCommand: buildManualTunnelCommand({
+      remotePort: suggestedRemotePort,
+      localPort: config.port,
+      platform,
+    }),
+  };
+}
+
+/** Pure config mutation helper for unit testing and atomic persistence. */
+export function applyRemoteSourceConfig(
+  current: Config,
+  input: {
+    pairingBundle?: string;
+    endpoint?: string;
+    token?: string;
+    name?: string;
+    asAdditional?: boolean;
+    desktopCommanderServers?: string[];
+  },
+): { next: Extract<Config, { mode: "remote" }>; savedSource: RemoteSource & { name: string } } {
+  let endpoint = input.endpoint?.trim();
+  let token = input.token?.trim();
+  let name = input.name?.trim();
+
+  if (input.pairingBundle?.trim()) {
+    const parsed = parsePairingBundle(input.pairingBundle);
+    token = parsed.token;
+    name ||= parsed.name;
+    endpoint ||= suggestedEndpointForBundle(parsed);
+  }
+
+  if (!endpoint) throw new Error("Provide a pairing code or loopback endpoint.");
+  const validatedEndpoint = validateLoopbackEndpoint(endpoint);
+  if (!token || token.length < 32) {
+    throw new Error("A valid pairing token (at least 32 characters) is required.");
+  }
+  const sourceName = name || "Local host";
+  const incoming: RemoteSource & { name: string } = { name: sourceName, endpoint: validatedEndpoint, token };
+  const servers = input.desktopCommanderServers
+    ? cleanServerList(input.desktopCommanderServers)
+    : [...(current.desktopCommanderServers ?? [])];
+
+  if (current.mode === "remote" && input.asAdditional) {
+    const allExisting: RemoteSource[] = [
+      { name: current.name, endpoint: current.endpoint, token: current.token },
+      ...current.additionalSources,
+    ];
+    for (const existing of allExisting) {
+      if (existing.endpoint === incoming.endpoint && (existing.token !== incoming.token || existing.name !== incoming.name)) {
+        throw new Error("This endpoint port already belongs to another configured host. Use a different remote port.");
+      }
+    }
+    const existingIdx = current.additionalSources.findIndex((s) => s.name === incoming.name || s.endpoint === incoming.endpoint);
+    const additionalSources = [...current.additionalSources];
+    if (existingIdx >= 0) {
+      additionalSources[existingIdx] = incoming;
+    } else if (current.endpoint === incoming.endpoint || (current.name && current.name === incoming.name)) {
+      return {
+        next: {
+          mode: "remote",
+          name: incoming.name,
+          endpoint: incoming.endpoint,
+          token: incoming.token,
+          additionalSources,
+          desktopCommanderServers: servers,
+        },
+        savedSource: incoming,
+      };
+    } else {
+      if (additionalSources.length >= 8) throw new Error("At most eight additional project hosts are supported.");
+      additionalSources.push(incoming);
+    }
+    return {
+      next: {
+        mode: "remote",
+        ...(current.name ? { name: current.name } : {}),
+        endpoint: current.endpoint,
+        token: current.token,
+        additionalSources,
+        desktopCommanderServers: servers,
+      },
+      savedSource: incoming,
+    };
+  }
+
+  const additionalSources = current.mode === "remote"
+    ? current.additionalSources.filter((s) => s.endpoint !== incoming.endpoint && s.name !== incoming.name)
+    : [];
+  return {
+    next: {
+      mode: "remote",
+      name: incoming.name,
+      endpoint: incoming.endpoint,
+      token: incoming.token,
+      additionalSources,
+      desktopCommanderServers: servers,
+    },
+    savedSource: incoming,
+  };
+}
+
+export function applyRemoveRemoteSourceConfig(current: Config, sourceIndex: number): Config {
+  if (current.mode !== "remote") {
+    throw new Error("This host is already in local mode.");
+  }
+  const all: RemoteSource[] = [
+    { ...(current.name ? { name: current.name } : {}), endpoint: current.endpoint, token: current.token },
+    ...current.additionalSources,
+  ];
+  if (sourceIndex < 0 || sourceIndex >= all.length) {
+    throw new Error("Configured host source not found.");
+  }
+  all.splice(sourceIndex, 1);
+  if (!all.length) {
+    const defaultDb = defaultDevSpaceDatabasePath();
+    return {
+      mode: "local",
+      provider: "auto",
+      ...(existsSync(defaultDb) ? { databasePath: defaultDb } : {}),
+      port: 7677,
+      token: randomBytes(32).toString("base64url"),
+      ...(current.desktopCommanderServers.length ? { desktopCommanderServers: current.desktopCommanderServers } : {}),
+    };
+  }
+  const [primary, ...rest] = all;
+  return {
+    mode: "remote",
+    ...(primary.name ? { name: primary.name } : {}),
+    endpoint: primary.endpoint,
+    token: primary.token,
+    additionalSources: rest,
+    desktopCommanderServers: [...current.desktopCommanderServers],
+  };
+}
+
+export function cleanServerList(servers: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of servers) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+export function applyServerAliasesConfig(current: Config, servers: readonly string[]): Config {
+  const cleaned = cleanServerList(servers);
+  if (current.mode === "remote") {
+    return { ...current, desktopCommanderServers: cleaned };
+  }
+  return {
+    ...current,
+    ...(cleaned.length ? { desktopCommanderServers: cleaned } : { desktopCommanderServers: undefined }),
+  };
+}
+
+function escapeXml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function runSsh(sshBin: string, sshHost: string, command: string, input?: string): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(
+      sshBin,
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", sshHost, command],
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+    );
+    const out: Buffer[] = [];
+    const errors: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    child.stderr.on("data", (b: Buffer) => errors.push(b));
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolvePromise(Buffer.concat(out).toString("utf8").trim());
+      else reject(new Error(`SSH failed (${code}): ${Buffer.concat(errors).toString("utf8").trim() || "Check your SSH config alias and key authentication."}`));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input ?? "");
+  });
+}
+
+export async function setupLocalTunnelAndRemote(
+  config: Config,
+  configDir: string,
+  input: { sshHost: string; remotePort?: number; forceTunnel?: boolean; configureRemote: boolean },
+) {
+  if (config.mode !== "local") {
+    throw new Error("Tunnel setup must be run from the local computer hosting your code.");
+  }
+  const sshHost = input.sshHost.trim();
+  if (!SSH_HOST_RE.test(sshHost)) {
+    throw new Error("Enter a valid SSH config host alias (letters, digits, ., _, -).");
+  }
+  const platform = normalizedPlatform();
+  if (platform !== "darwin" && platform !== "win32") {
+    throw new Error("Automatic tunnel installation is supported on macOS and Windows. On Linux, use the manual SSH command and pairing code.");
+  }
+
+  const useDevSpace = !input.forceTunnel && (await probeDevSpaceAdapter(config.devspaceEndpoint));
+  const remotePort = input.remotePort ?? (useDevSpace ? 7676 : platform === "win32" ? 17678 : 17677);
+  const endpoint = useDevSpace
+    ? `http://127.0.0.1:${remotePort}/__paseo-host-desk/rpc`
+    : `http://127.0.0.1:${remotePort}`;
+  const sourceName = config.sourceName ?? defaultSourceName(platform);
+  if (!config.sourceName) {
+    await saveConfig({ ...config, sourceName }, configDir);
+  }
+  const sshBin = platform === "win32"
+    ? join(process.env.WINDIR ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe")
+    : "/usr/bin/ssh";
+
+  let serviceLabel: string | undefined;
+  if (!useDevSpace) {
+    if (platform === "darwin") {
+      serviceLabel = `com.paseo-host-desk.tunnel.${sshHost}`;
+      const agentPath = join(homedir(), "Library", "LaunchAgents", `${serviceLabel}.plist`);
+      const domain = `gui/${process.getuid!()}`;
+      await mkdir(dirname(agentPath), { recursive: true });
+      const args = [
+        "/usr/bin/ssh", "-N", "-T",
+        "-o", "BatchMode=yes",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ConnectTimeout=15",
+        "-R", `127.0.0.1:${remotePort}:127.0.0.1:${config.port}`,
+        sshHost,
+      ];
+      await writeFile(
+        agentPath,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>${escapeXml(serviceLabel)}</string>
+<key>ProgramArguments</key><array>${args.map((s) => `<string>${escapeXml(s)}</string>`).join("")}</array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
+<key>StandardErrorPath</key><string>${escapeXml(join(configDir, `tunnel-${sshHost}.log`))}</string>
+</dict></plist>\n`,
+        { mode: 0o600 },
+      );
+      try { await exec("/bin/launchctl", ["bootout", `${domain}/${serviceLabel}`]); } catch { /* first install */ }
+      await exec("/bin/launchctl", ["bootstrap", domain, agentPath]);
+    } else {
+      serviceLabel = `Paseo-Host-Desk-${sshHost}`;
+      const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+      const runner = join(pluginRoot, "scripts", "tunnel-runner.mjs");
+      const tunnelPath = join(configDir, `windows-tunnel-${sshHost}.json`);
+      await mkdir(configDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        tunnelPath,
+        JSON.stringify({ host: sshHost, diffPort: remotePort, localDiffPort: config.port, forwardMcp: false, sshPath: sshBin }, null, 2) + "\n",
+        { mode: 0o600 },
+      );
+      const powershell = join(process.env.WINDIR ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      await new Promise<void>((resolvePromise, reject) => {
+        const child = spawn(
+          powershell,
+          ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(installTaskScript, "utf16le").toString("base64")],
+          {
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+            env: {
+              ...process.env,
+              SIDECAR_TASK_NAME: serviceLabel!,
+              SIDECAR_NODE: process.execPath,
+              SIDECAR_TASK_ARGS: taskArguments(runner, tunnelPath),
+            },
+          },
+        );
+        const errors: Buffer[] = [];
+        child.stdout.resume();
+        child.stderr.on("data", (b: Buffer) => errors.push(b));
+        child.once("error", reject);
+        child.once("close", (code) => {
+          if (code === 0) resolvePromise();
+          else reject(new Error(`Scheduled task registration failed (${code}): ${Buffer.concat(errors).toString("utf8").trim()}`));
+        });
+      });
+    }
+  } else if (platform === "darwin") {
+    // Clean up any stale standalone tunnel for this host when reusing DevSpace.
+    const staleLabel = `com.paseo-host-desk.tunnel.${sshHost}`;
+    const stalePath = join(homedir(), "Library", "LaunchAgents", `${staleLabel}.plist`);
+    try { await exec("/bin/launchctl", ["bootout", `gui/${process.getuid!()}/${staleLabel}`]); } catch { /* none */ }
+    await rm(stalePath, { force: true });
+  }
+
+  let remoteConfigured = false;
+  const source = { name: sourceName, endpoint, token: config.token };
+  if (input.configureRemote) {
+    await runSsh(sshBin, sshHost, `python3 -c ${shellQuote(configureRemoteScript)}`, JSON.stringify({ source }));
+    remoteConfigured = true;
+  }
+
+  let verified = false;
+  let workspaceCount: number | undefined;
+  let lastError: string | undefined;
+  const verifyScript = `import json, sys, urllib.request
+source=json.load(sys.stdin)
+url=source['endpoint'] if source['endpoint'].endswith('/rpc') else source['endpoint'].rstrip('/')+'/rpc'
+request=urllib.request.Request(url,data=b'{"op":"catalog"}',headers={'Authorization':'Bearer '+source['token'],'Content-Type':'application/json'})
+with urllib.request.urlopen(request,timeout=10) as response: workspaces=json.load(response)
+active=[w for w in workspaces if not w.get('missing') and not w.get('readOnly')]
+print(json.dumps({'ok':True,'workspaces':len(active)}))
+`;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const out = await runSsh(sshBin, sshHost, `python3 -c ${shellQuote(verifyScript)}`, JSON.stringify(source));
+      const parsed = JSON.parse(out) as { ok?: boolean; workspaces?: number };
+      if (parsed.ok) {
+        verified = true;
+        workspaceCount = parsed.workspaces ?? 0;
+        lastError = undefined;
+        break;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : "Bridge not reachable from VPS yet.";
+      await delay(1000);
+    }
+  }
+
+  // Trigger remote reload hint if Paseo CLI is available on VPS (best-effort, non-fatal).
+  if (remoteConfigured) {
+    await runSsh(
+      sshBin,
+      sshHost,
+      'export PATH="$HOME/.local/bin:$PATH"; command -v paseo >/dev/null 2>&1 && paseo plugin reload paseo-host-desk >/dev/null 2>&1 || true',
+    ).catch(() => {});
+  }
+
+  return {
+    ok: verified,
+    transport: useDevSpace ? ("devspace" as const) : ("tunnel" as const),
+    remotePort,
+    endpoint,
+    verified,
+    ...(workspaceCount !== undefined ? { workspaceCount } : {}),
+    remoteConfigured,
+    ...(serviceLabel ? { serviceLabel } : {}),
+    ...(lastError ? { error: lastError } : {}),
+  };
+}

@@ -27,6 +27,7 @@ import { useStickyFileHeader } from "./use-sticky-file-header";
 import { Discussions, InlineDiscussion } from "./review-discussions";
 import { FeedbackComposer, type FeedbackDraft } from "./feedback-composer";
 import { GitActionButton, useGitActions } from "./git-actions";
+import { HOST_CONNECT_PANEL_ID } from "../shared/connect";
 import { HOST_FILE_PANEL_ID } from "../shared/files";
 import { FileBrowser } from "./file-browser";
 import type { PrPresence } from "../shared/git-actions";
@@ -252,11 +253,19 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
   const toggleSearch = () => { setSearchOpen(!searchOpen); if (searchOpen) setSearch(""); };
   const searchAction = <ToolButton icon="Search" label={t("filterFiles")} colors={colors} touch={!wide} onPress={toggleSearch} active={searchOpen} />;
   const canSearch = allFiles.length > 0 || searchOpen, canFilter = allFiles.length > 0 || effectiveFilter !== "all";
+  const openConnectPanel = () => {
+    try {
+      workspaceLayout.open({ panelId: HOST_CONNECT_PANEL_ID }, { placement: { type: "beside" } });
+    } catch {
+      toast.error(t("connectActionFailed"));
+    }
+  };
   const moreAction = <ReviewMenu title={t("moreReviewActions")} icon="Ellipsis" colors={colors} touch align="right" width={Math.min(280, size.width - 88)} options={[
     ...(size.width < 380 && canSearch ? [{ id: "search", label: t("filterFiles"), icon: "Search", onSelect: toggleSearch }] : []),
     ...(files.length ? [{ id: "collapse", label: t(collapsed.size ? "expandAll" : "collapseAll"), icon: "ListCollapse", onSelect: () => mutate({ collapsed: collapsed.size ? [] : files.map((file) => file.path) }) }] : []),
     ...(canFilter ? [{ id: "filters", label: t("reviewOptions"), icon: "SlidersHorizontal", onSelect: () => setOptionsOpen(true) }] : []),
     ...(bound?.mode === "worktree" ? [{ id: "cleanup", label: t("cleanupTitle"), icon: "FolderMinus", separatorBefore: true, onSelect: () => setCleanupOpen(true) }] : []),
+    { id: "connect", label: t("connectTitle"), icon: "Link", separatorBefore: true, onSelect: openConnectPanel },
     { id: "refresh", label: t("refresh"), icon: "RefreshCw", onSelect: refresh },
   ]} />;
   const actions = <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>{bound ? wide ? <>{canSearch ? searchAction : null}{files.length ? collapseAction : null}{refreshAction}{moreAction}{files.length ? indexAction : null}</>
@@ -318,10 +327,10 @@ export function DiffPanel({ theme, host, params, tab, workspaceId, instId, clean
     {view === "changes" && pr && local.data && local.data.totalFiles > 0 && local.data.ref === document.data?.snapshot.headSha && comparison === "pr" && !since ? <Pressable accessibilityRole="button" onPress={() => save({ ...state, comparison: "local", filter: "all", scope: "", collapsed: [], reviewed: {} })} style={{ paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.statusWarning, fontSize: 11 }}>{t("localPending", { count: local.data.totalFiles })}</Text></Pressable> : null}
     {view === "changes" && pr && local.error && comparison === "pr" && !since ? <Text style={{ color: colors.foregroundMuted, paddingHorizontal: 12, paddingVertical: 6, fontSize: 11 }}>{t("localUnavailable")}</Text> : null}
     {view === "changes" && effectiveFilter !== "all" && bound ? <Pressable accessibilityRole="button" onPress={() => setOptionsOpen(true)} style={{ paddingHorizontal: 12, paddingVertical: 6 }}><Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{since && point ? t("reviewPointAt", { time: new Date(point.createdAt).toLocaleString(locale) }) : t("unreviewedFiles")}</Text></Pressable> : null}
-    {view === "changes" && visibleError ? <View style={{ padding: 16, gap: 12 }}><Text selectable style={{ color: colors.statusDanger, fontSize: 13 }}>{translateBackend(visibleError.message)}</Text><Pressable accessibilityRole="button" onPress={refresh} style={{ alignSelf: "flex-start", paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6 }}><Text style={{ color: colors.foreground, fontSize: 13 }}>{t("retry")}</Text></Pressable></View> : null}
+    {view === "changes" && visibleError ? <View style={{ padding: 16, gap: 12 }}><Text selectable style={{ color: colors.statusDanger, fontSize: 13 }}>{translateBackend(visibleError.message)}</Text><View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}><Pressable accessibilityRole="button" onPress={refresh} style={{ paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 6 }}><Text style={{ color: colors.foreground, fontSize: 13 }}>{t("retry")}</Text></Pressable><Pressable accessibilityRole="button" onPress={openConnectPanel} style={{ paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.surface1 }}><Text style={{ color: colors.accent, fontSize: 13 }}>{t("connectTitle")}</Text></Pressable></View></View> : null}
     {view === "changes" && !visibleError && (catalog.isLoading || (bound && !document.data && (snapshot.isFetching || document.isFetching))) ? <View style={{ margin: 20, alignItems: "center" }}><Spinner size={18} color={colors.foregroundMuted} /></View> : null}
     {catalog.data?.cleanup ? <Pressable accessibilityRole="button" onPress={() => setCleanupOpen(true)} style={{ margin: 20, padding: 16, gap: 8, backgroundColor: colors.surface1, borderRadius: 6 }}><Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{t(catalog.data.cleanup.phase === "done" ? "cleanupDone" : catalog.data.cleanup.phase === "archive_pending" ? "cleanupArchivePending" : "cleanupUnknown")}</Text><Text style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 20 }}>{catalog.data.cleanup.root}</Text><Text style={{ color: colors.accent, fontSize: 13 }}>{t("cleanupCheckResult")} →</Text></Pressable> : null}
-    {!catalog.isPending && !bound && !catalog.data?.cleanup && !visibleError ? <View style={{ padding: 20, gap: 8 }}><Text style={{ color: colors.foreground, fontSize: 13 }}>{t(emptyReason ? "noReviewableWorkspace" : "noAssociation")}</Text><Text style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 20 }}>{emptyReason ? translateBackend(workspaceEmptyMessages[emptyReason]) : catalog.data?.inferenceError ? translateBackend(catalog.data.inferenceError) : t("noAssociationHelp")}</Text></View> : null}
+    {!catalog.isPending && !bound && !catalog.data?.cleanup && !visibleError ? <View style={{ padding: 20, gap: 10 }}><Text style={{ color: colors.foreground, fontSize: 13 }}>{t(emptyReason ? "noReviewableWorkspace" : "noAssociation")}</Text><Text style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 20 }}>{emptyReason ? translateBackend(workspaceEmptyMessages[emptyReason]) : catalog.data?.inferenceError ? translateBackend(catalog.data.inferenceError) : t("noAssociationHelp")}</Text><Pressable accessibilityRole="button" onPress={openConnectPanel} style={{ alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.surface1, flexDirection: "row", alignItems: "center", gap: 6 }}><Icon name="Link" size={13} color={colors.accent} /><Text style={{ color: colors.accent, fontSize: 12, fontWeight: "500" }}>{t("connectTitle")}</Text></Pressable></View> : null}
     <View style={{ flex: 1, minHeight: 0, flexDirection: "row", display: view === "changes" ? "flex" : "none" }} onLayout={(event) => {
       // Native synthetic events can be recycled before React runs this updater.
       const height = event.nativeEvent.layout.height;

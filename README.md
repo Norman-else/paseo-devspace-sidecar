@@ -24,7 +24,17 @@ On the project host (Mac/Windows), the plugin starts an authenticated loopback b
 
 ## Connect a VPS
 
-### From macOS
+### Guided UI (recommended — no scripts or daemon restart needed)
+
+Install `paseo-host-desk` on both your local computer (Mac/Windows) and the VPS, then open **Settings → Connect Local Host**, Command Center → **Host Desk: Connect local host**, or `/host-connect`:
+
+- **One-click auto-connect (Mac/Windows)**: Enter your VPS SSH alias (from `~/.ssh/config`) and click **Connect & keep tunnel alive** — installs a background reverse tunnel (or reuses DevSpace if detected), writes the VPS config over SSH stdin, and verifies the connection automatically.
+- **Manual pairing code**: Click **Copy pairing code** on your local computer, run the shown `ssh -R` command if needed, and paste the code on the VPS **Connect Local Host** page → **Save & test connection** (hot-reloads immediately without restarting Paseo).
+- **Custom Desktop Commander MCP aliases**: Editable directly in the same page (works in both `local` and `remote` modes).
+
+### CLI Scripts (optional)
+
+#### From macOS
 
 ```sh
 node scripts/connect-vps.mjs <ssh-config-host>

@@ -2,6 +2,7 @@ import type { PluginAgentPanelProps, PluginButtonRegistration, PluginClientConte
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import { CleanupStatusPanel } from "./client/cleanup-status-panel";
+import { HostConnectPanel, HostConnectScreen } from "./client/connect-panel";
 import { CleanupPanel, DiffPanel } from "./client/diff-panel";
 import { HostBindingStore } from "./client/binding-store";
 import { createChatLinkAnchor } from "./client/chat-link-anchor";
@@ -76,7 +77,13 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(client.addCommandCenterItem({ id: "cleanup-worktree", title: messages.message("cleanupTitle"), icon: "FolderMinus", keywords: ["Host Desk", "DevSpace", "Desktop Commander", "worktree", "cleanup", "archive"], context: "agent", onSelect: ({ openPanel }) => openPanel("host-cleanup", { location: "explorer" }) }));
   cleanups.push(client.addSlashCommand({ name: "host-cleanup", description: messages.message("cleanupTitle"), argumentHint: "", context: "agent", onSubmit: ({ openPanel }) => openPanel("host-cleanup", { location: "explorer" }) }));
   cleanups.push(client.addWorkspacePanel({ id: "host-cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", locations: ["explorer", "workspace"], Component: CleanupStatusPanel }));
+  cleanups.push(client.addWorkspacePanel({ id: "host-connect", title: messages.message("connectTitle"), icon: "Link", locations: ["workspace", "explorer"], Component: HostConnectPanel }));
+  if (typeof client.addSettingsScreen === "function") {
+    cleanups.push(client.addSettingsScreen({ id: "host-connect", title: messages.message("connectTitle"), icon: "Link", Component: HostConnectScreen }));
+  }
   cleanups.push(client.addCommandCenterItem({ id: "cleanup-status", title: messages.message("cleanupStatusTitle"), icon: "FolderMinus", keywords: ["Host Desk", "worktree", "cleanup", "archive", "retry"], context: "workspace", onSelect: ({ openPanel }) => openPanel("host-cleanup-status", { location: "explorer" }) }));
+  cleanups.push(client.addCommandCenterItem({ id: "connect-host", title: messages.message("connectCommandTitle"), icon: "Link", keywords: ["Host Desk", "connect", "pair", "Desktop Commander", "DevSpace", "tunnel", "连接", "配对", "本地主机"], context: "workspace", onSelect: ({ openPanel }) => openPanel("host-connect", { location: "workspace" }) }));
+  cleanups.push(client.addSlashCommand({ name: "host-connect", description: messages.message("connectSubtitle"), argumentHint: "", context: "agent", onSubmit: ({ openPanel }) => openPanel("host-connect", { location: "workspace" }) }));
   cleanups.push(client.addCommandCenterItem({ id: "open-desk", title: messages.message("openReview"), icon: "FileDiff", keywords: ["Host Desk", "DevSpace", "Desktop Commander", "desk", "工作台", "diff", "PR", "review"], context: "agent",
     onSelect: ({ openPanel }) => openPanel("host-desk", { location: "explorer" }),
   }));
