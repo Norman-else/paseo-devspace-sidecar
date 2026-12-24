@@ -20,6 +20,7 @@ import {
   discoverLocalTunnels,
   parseSshTargetOptions,
   removeLocalTunnel,
+  stageTunnelIdentityKey,
 } from "../server/connect.ts";
 import { loadConfig, saveConfig, type Config } from "../server/config.ts";
 
@@ -222,17 +223,23 @@ test("discoverLocalSshKeys detects genuine private keys in ~/.ssh and ~/Pem whil
       { target: "ubuntu@52.32.241.74", transport: "devspace", port: 7676, label: "com.normanzuo.devspace-vps-tunnel" },
     ]);
 
-    // Managed Host Desk tunnels can be removed cleanly; DevSpace's own tunnel is strictly refused.
+    // Managed Host Desk tunnels can be removed cleanly (along with any staged key); DevSpace's own tunnel is strictly refused.
+    const cfgDir = join(home, ".config/paseo-host-desk");
+    const staged = await stageTunnelIdentityKey(cfgDir, "ubuntu-1.2.3.4", join(home, "Pem", "vps.pem"));
+    if (process.platform !== "win32") {
+      assert.equal((await stat(staged)).mode & 0o777, 0o600);
+    }
     const managedPlist = join(agents, "com.paseo-host-desk.tunnel.ubuntu-1.2.3.4.plist");
     await writeFile(managedPlist, "<plist/>", "utf8");
     const localCfg: Config = { mode: "local", provider: "auto", port: 7677, token: "k".repeat(40) };
     await assert.rejects(
-      () => removeLocalTunnel(localCfg, join(home, ".config/paseo-host-desk"), "com.normanzuo.devspace-vps-tunnel", { home, platform: "darwin", skipSystemControl: true }),
+      () => removeLocalTunnel(localCfg, cfgDir, "com.normanzuo.devspace-vps-tunnel", { home, platform: "darwin", skipSystemControl: true }),
       /Only Host Desk-managed/,
     );
-    const removed = await removeLocalTunnel(localCfg, join(home, ".config/paseo-host-desk"), "com.paseo-host-desk.tunnel.ubuntu-1.2.3.4", { home, platform: "darwin", skipSystemControl: true });
+    const removed = await removeLocalTunnel(localCfg, cfgDir, "com.paseo-host-desk.tunnel.ubuntu-1.2.3.4", { home, platform: "darwin", skipSystemControl: true });
     assert.equal(removed.removed, true);
     await assert.rejects(() => stat(managedPlist));
+    await assert.rejects(() => stat(staged));
   } finally {
     await rm(home, { recursive: true, force: true });
   }

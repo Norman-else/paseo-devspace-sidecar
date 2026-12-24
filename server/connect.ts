@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -542,7 +542,7 @@ function runSsh(sshBin: string, sshTarget: string, sshBaseArgs: readonly string[
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       sshBin,
-      [...sshBaseArgs, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", sshTarget, command],
+      [...sshBaseArgs, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", sshTarget, command],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
     );
     const out: Buffer[] = [];
@@ -557,6 +557,22 @@ function runSsh(sshBin: string, sshTarget: string, sshBaseArgs: readonly string[
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
+}
+
+/**
+ * Copies a user-selected private key into `<configDir>/keys/<safeId>.key` with `0600` permissions.
+ * This prevents two common failures for background LaunchAgents / scheduled tasks:
+ * 1. macOS TCC blocking `launchd` `/usr/bin/ssh` from reading keys inside `~/Downloads`, `~/Desktop`, or `~/Documents`.
+ * 2. SSH rejecting freshly downloaded `.pem`/`.key` files whose permissions are `0644` ("too open").
+ */
+export async function stageTunnelIdentityKey(configDir: string, safeId: string, sourceKeyPath: string): Promise<string> {
+  const keysDir = join(configDir, "keys");
+  await mkdir(keysDir, { recursive: true, mode: 0o700 });
+  try { await chmod(keysDir, 0o700); } catch { /* windows */ }
+  const dest = join(keysDir, `${safeId}.key`);
+  await copyFile(sourceKeyPath, dest);
+  try { await chmod(dest, 0o600); } catch { /* windows */ }
+  return dest;
 }
 
 const SSH_IGNORED_FILES = new Set(["config", "known_hosts", "known_hosts.old", "authorized_keys", "environment", "rc", "agent.env"]);
@@ -706,6 +722,7 @@ export async function removeLocalTunnel(
     }
     await rm(agentPath, { force: true });
     await rm(join(configDir, `tunnel-${safeId}.log`), { force: true });
+    await rm(join(configDir, "keys", `${safeId}.key`), { force: true });
     return { removed: true, label: cleanLabel };
   }
 
@@ -731,6 +748,7 @@ if ($existing) {
       ).catch(() => {});
     }
     await rm(join(configDir, `windows-tunnel-${safeId}.json`), { force: true });
+    await rm(join(configDir, "keys", `${safeId}.key`), { force: true });
     return { removed: true, label: cleanLabel };
   }
 
@@ -745,11 +763,19 @@ export async function setupLocalTunnelAndRemote(
   if (config.mode !== "local") {
     throw new Error("Tunnel setup must be run from the local computer hosting your code.");
   }
-  const { sshTarget, safeId, sshBaseArgs, sshPort, identityFile } = parseSshTargetOptions(input);
+  const { sshTarget, safeId, sshPort, identityFile } = parseSshTargetOptions(input);
   const platform = normalizedPlatform();
   if (platform !== "darwin" && platform !== "win32") {
     throw new Error("Automatic tunnel installation is supported on macOS and Windows. On Linux, use the manual SSH command and pairing code.");
   }
+
+  // Stage any selected private key into ~/.config/paseo-host-desk/keys/ with 0600 permissions so
+  // both `runSsh` and background `launchd` SSH tunnels can read it (avoids macOS TCC on ~/Downloads
+  // and fixes 0644 "UNPROTECTED PRIVATE KEY FILE" errors).
+  const stagedIdentityFile = identityFile ? await stageTunnelIdentityKey(configDir, safeId, identityFile) : undefined;
+  const sshBaseArgs: string[] = [];
+  if (sshPort !== undefined) sshBaseArgs.push("-p", String(sshPort));
+  if (stagedIdentityFile) sshBaseArgs.push("-i", stagedIdentityFile, "-o", "IdentitiesOnly=yes");
 
   const useDevSpace = !input.forceTunnel && (await probeDevSpaceAdapter(config.devspaceEndpoint));
   const remotePort = input.remotePort ?? (useDevSpace ? 7676 : platform === "win32" ? 17678 : 17677);
@@ -774,16 +800,20 @@ export async function setupLocalTunnelAndRemote(
   }
 
   let serviceLabel: string | undefined;
+  let tunnelLogPath: string | undefined;
   if (!useDevSpace) {
     if (platform === "darwin") {
       serviceLabel = `com.paseo-host-desk.tunnel.${safeId}`;
       const agentPath = join(homedir(), "Library", "LaunchAgents", `${serviceLabel}.plist`);
+      tunnelLogPath = join(configDir, `tunnel-${safeId}.log`);
       const domain = `gui/${process.getuid!()}`;
       await mkdir(dirname(agentPath), { recursive: true });
+      await rm(tunnelLogPath, { force: true });
       const args = [
         "/usr/bin/ssh", "-N", "-T",
         ...sshBaseArgs,
         "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
         "-o", "ServerAliveCountMax=3",
@@ -798,7 +828,7 @@ export async function setupLocalTunnelAndRemote(
 <plist version="1.0"><dict><key>Label</key><string>${escapeXml(serviceLabel)}</string>
 <key>ProgramArguments</key><array>${args.map((s) => `<string>${escapeXml(s)}</string>`).join("")}</array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
-<key>StandardErrorPath</key><string>${escapeXml(join(configDir, `tunnel-${safeId}.log`))}</string>
+<key>StandardErrorPath</key><string>${escapeXml(tunnelLogPath)}</string>
 </dict></plist>\n`,
         { mode: 0o600 },
       );
@@ -809,13 +839,14 @@ export async function setupLocalTunnelAndRemote(
       const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
       const runner = join(pluginRoot, "scripts", "tunnel-runner.mjs");
       const tunnelPath = join(configDir, `windows-tunnel-${safeId}.json`);
+      tunnelLogPath = join(configDir, "windows-tunnel.log");
       await mkdir(configDir, { recursive: true, mode: 0o700 });
       await writeFile(
         tunnelPath,
         JSON.stringify({
           host: sshTarget,
           ...(sshPort ? { sshPort } : {}),
-          ...(identityFile ? { identityFile } : {}),
+          ...(stagedIdentityFile ? { identityFile: stagedIdentityFile } : {}),
           diffPort: remotePort,
           localDiffPort: config.port,
           forwardMcp: false,
@@ -868,7 +899,7 @@ with urllib.request.urlopen(request,timeout=10) as response: workspaces=json.loa
 active=[w for w in workspaces if not w.get('missing') and not w.get('readOnly')]
 print(json.dumps({'ok':True,'workspaces':len(active)}))
 `;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     try {
       const out = await runSsh(sshBin, sshTarget, sshBaseArgs, `python3 -c ${shellQuote(verifyScript)}`, JSON.stringify(source));
       const parsed = JSON.parse(out) as { ok?: boolean; workspaces?: number };
@@ -882,6 +913,15 @@ print(json.dumps({'ok':True,'workspaces':len(active)}))
       lastError = error instanceof Error ? error.message : "Bridge not reachable from VPS yet.";
       await delay(1000);
     }
+  }
+
+  if (!verified && tunnelLogPath) {
+    try {
+      const logTail = (await readFile(tunnelLogPath, "utf8")).trim().split(/\r?\n/).slice(-6).join("\n").trim();
+      if (logTail) {
+        lastError = `SSH tunnel error:\n${logTail}`;
+      }
+    } catch { /* no tunnel log yet */ }
   }
 
   // Trigger remote reload hint if Paseo CLI is available on VPS (best-effort, non-fatal).

@@ -340,14 +340,17 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       });
       if (res.verified) {
         setTunnelOutcome({ ok: true, text: t("connectAutoSuccess", { count: res.workspaceCount ?? 0 }) });
+        setShowConnectVpsForm(false);
         toast.show(t("connectAutoDoneToast"));
       } else {
+        setShowConnectVpsForm(true);
         setTunnelOutcome({ ok: false, text: res.error ?? t("connectAutoVerifyPending") });
         toast.error(t("connectTestFailed"));
       }
       invalidateAll();
     } catch (error) {
       const msg = translateBackend(error instanceof Error ? error.message : t("connectActionFailed"));
+      setShowConnectVpsForm(true);
       setTunnelOutcome({ ok: false, text: msg });
       toast.error(msg);
     } finally {
