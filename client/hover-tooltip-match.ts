@@ -10,6 +10,7 @@ export type WorkspaceHoverEntry = {
   title: string;
   name: string;
   shortDir: string;
+  vpsBranch?: string | null;
   hostLabel: string;
   items: WorkspaceHoverItem[];
   colors: {

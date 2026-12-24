@@ -263,8 +263,24 @@ function isFloatingTooltipRect(win: DomWindowLike, el: DomElementLike): DomRectL
   const style = win.getComputedStyle?.(el);
   if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) return null;
   const rect = el.getBoundingClientRect();
-  if (rect.width < 140 || rect.width > 460 || rect.height < 40 || rect.height > 300 || rect.left < 100) return null;
+  if (rect.width < 140 || rect.width > 460 || rect.height < 40 || rect.height > 520 || rect.left < 100) return null;
   return rect;
+}
+
+function tooltipTextWithoutExt(el: DomElementLike): string {
+  const full = el.textContent ?? "";
+  const children = el.children;
+  if (!children) return full;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child?.closest?.("[data-host-desk-hover-card]")) {
+      const extText = child.textContent ?? "";
+      if (extText && full.endsWith(extText)) {
+        return full.slice(0, full.length - extText.length);
+      }
+    }
+  }
+  return full;
 }
 
 function findTightestTooltipCandidate(
@@ -274,7 +290,7 @@ function findTightestTooltipCandidate(
 ): { el: DomElementLike; entry: WorkspaceHoverEntry; rect: DomRectLike } | null {
   if (root.nodeType !== 1) return null;
   if (root.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) return null;
-  const rootEntry = matchWorkspaceHoverEntry(root.textContent ?? "", entries);
+  const rootEntry = matchWorkspaceHoverEntry(tooltipTextWithoutExt(root), entries);
   if (!rootEntry) return null;
 
   let current = root;
@@ -285,8 +301,8 @@ function findTightestTooltipCandidate(
     let narrower: { el: DomElementLike; entry: WorkspaceHoverEntry } | null = null;
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
-      if (!child || child.nodeType !== 1) continue;
-      const m = matchWorkspaceHoverEntry(child.textContent ?? "", entries);
+      if (!child || child.nodeType !== 1 || child.closest?.("[data-host-desk-hover-card]")) continue;
+      const m = matchWorkspaceHoverEntry(tooltipTextWithoutExt(child), entries);
       if (m) {
         narrower = { el: child, entry: m };
         break;
@@ -321,8 +337,8 @@ export type WorkspaceHoverController = {
 };
 
 /**
- * Non-invasively docks a matching host-branch card beneath Paseo's sidebar hover tooltip on desktop/web,
- * without mutating any React-owned nodes inside Paseo's tooltip.
+ * Appends a selectable host-branch section directly inside Paseo's sidebar hover tooltip on desktop/web
+ * so it stays unified in one popup and remains open while selecting/copying text.
  */
 export function createWorkspaceHoverTooltipController(instId: string): WorkspaceHoverController {
   const entries = new Map<string, WorkspaceHoverEntry>();
@@ -336,52 +352,92 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     return { set() {}, delete() {}, dispose() {} };
   }
 
-  let card: DomElementLike | null = null;
+  let extEl: DomElementLike | null = null;
   let activeTooltip: DomElementLike | null = null;
   let activeWorkspaceId: string | null = null;
+  let lastRenderKey = "";
+  let hiddenRows: Array<{ el: DomElementLike; prevDisplay: string }> = [];
   let rafId: number | null = null;
   const pendingCandidates = new Set<DomElementLike>();
 
-  const hideCard = () => {
+  const restoreHiddenRows = () => {
+    for (const item of hiddenRows) {
+      item.el.style.display = item.prevDisplay;
+    }
+    hiddenRows = [];
+  };
+
+  const hideVpsRows = (tooltip: DomElementLike, entry: WorkspaceHoverEntry) => {
+    restoreHiddenRows();
+    const targets = new Set<string>();
+    if (entry.shortDir.trim()) targets.add(entry.shortDir.trim());
+    const vpsBranch = entry.vpsBranch?.trim();
+    if (vpsBranch && vpsBranch !== entry.hostLabel.trim() && vpsBranch !== entry.title.trim()) {
+      targets.add(vpsBranch);
+    }
+    if (!targets.size) return;
+
+    const visit = (parent: DomElementLike, depth: number) => {
+      const children = parent.children;
+      if (!children || depth > 3) return;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child || child.nodeType !== 1 || child.closest?.("[data-host-desk-hover-card]")) continue;
+        const text = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        // Hide the row container whose sole text is the VPS directory or VPS branch (never title/host).
+        if (targets.has(text)) {
+          hiddenRows.push({ el: child, prevDisplay: child.style.display ?? "" });
+          child.style.display = "none";
+          continue;
+        }
+        visit(child, depth + 1);
+      }
+    };
+    visit(tooltip, 0);
+  };
+
+  const clearExt = () => {
+    restoreHiddenRows();
+    extEl?.remove();
+    extEl = null;
     activeTooltip = null;
     activeWorkspaceId = null;
-    if (card) card.style.display = "none";
+    lastRenderKey = "";
   };
 
-  const ensureCard = (): DomElementLike => {
-    if (card && card.isConnected) return card;
-    const el = doc.createElement("div");
-    el.setAttribute("data-host-desk-hover-card", instId);
-    Object.assign(el.style, {
-      position: "fixed",
-      pointerEvents: "none",
-      zIndex: "2147483647",
-      display: "none",
-      borderRadius: "10px",
-      padding: "8px 12px",
-      boxSizing: "border-box",
-      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.32)",
-      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-      fontSize: "12px",
-      lineHeight: "17px",
-    });
-    doc.body?.appendChild(el);
-    card = el;
-    return el;
-  };
+  const renderIntoTooltip = (tooltip: DomElementLike, entry: WorkspaceHoverEntry) => {
+    const renderKey = `${entry.workspaceId}\0${entry.shortDir}\0${entry.vpsBranch ?? ""}\0${entry.items.map((i) => `${i.branchLabel}|${i.macPath}|${i.worktree}|${i.tone}`).join(";")}`;
+    if (activeTooltip === tooltip && extEl && extEl.isConnected && lastRenderKey === renderKey) {
+      return;
+    }
 
-  const renderCard = (entry: WorkspaceHoverEntry, rect: DomRectLike) => {
-    const el = ensureCard();
-    Object.assign(el.style, {
-      display: "flex",
-      flexDirection: "column",
-      gap: "0px",
-      left: `${Math.round(rect.left)}px`,
-      width: `${Math.round(rect.width)}px`,
-      backgroundColor: entry.colors.surface1,
-      border: `1px solid ${entry.colors.border}`,
-      color: entry.colors.foreground,
-    });
+    if (activeTooltip !== tooltip) {
+      restoreHiddenRows();
+      extEl?.remove();
+      extEl = null;
+    }
+
+    hideVpsRows(tooltip, entry);
+
+    if (!extEl || !extEl.isConnected) {
+      const el = doc.createElement("div");
+      el.setAttribute("data-host-desk-hover-card", instId);
+      Object.assign(el.style, {
+        display: "flex",
+        flexDirection: "column",
+        gap: "0px",
+        marginTop: "4px",
+        pointerEvents: "auto",
+        userSelect: "text",
+        webkitUserSelect: "text",
+        cursor: "text",
+        fontSize: "12px",
+        lineHeight: "17px",
+      });
+      tooltip.appendChild(el);
+      extEl = el;
+    }
 
     const maxVisible = 6;
     const visibleItems = entry.items.slice(0, maxVisible);
@@ -415,6 +471,8 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
         fontWeight: "600",
         wordBreak: "break-word",
         whiteSpace: "normal",
+        userSelect: "text",
+        webkitUserSelect: "text",
         flex: "1",
       });
       branchText.textContent = item.branchLabel;
@@ -427,6 +485,7 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
           borderRadius: "999px",
           border: `1px solid ${entry.colors.border}`,
           color: entry.colors.foregroundMuted,
+          userSelect: "none",
           flexShrink: "0",
         });
         tag.textContent = "worktree";
@@ -444,6 +503,8 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
         fontSize: "11px",
         lineHeight: "15px",
         wordBreak: "break-all",
+        userSelect: "text",
+        webkitUserSelect: "text",
         flex: "1",
       });
       pathText.textContent = item.macPath;
@@ -467,30 +528,27 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
       sections.push(more);
     }
 
-    el.replaceChildren(...sections);
-
-    const cardHeight = el.getBoundingClientRect().height || 54;
-    const viewportH = win.innerHeight ?? 900;
-    const placeBelow = rect.bottom + 6 + cardHeight <= viewportH - 8;
-    el.style.top = `${Math.round(placeBelow ? rect.bottom + 6 : Math.max(8, rect.top - cardHeight - 6))}px`;
+    extEl.replaceChildren(...sections);
+    activeTooltip = tooltip;
+    activeWorkspaceId = entry.workspaceId;
+    lastRenderKey = renderKey;
   };
 
   const evaluate = () => {
     rafId = null;
     if (!entries.size) {
       pendingCandidates.clear();
-      hideCard();
+      clearExt();
       return;
     }
 
     if (activeTooltip) {
       const rect = isFloatingTooltipRect(win, activeTooltip);
-      const matched = rect ? matchWorkspaceHoverEntry(activeTooltip.textContent ?? "", entries.values()) : null;
+      const matched = rect ? matchWorkspaceHoverEntry(tooltipTextWithoutExt(activeTooltip), entries.values()) : null;
       if (!rect || !matched) {
-        hideCard();
+        clearExt();
       } else {
-        activeWorkspaceId = matched.workspaceId;
-        renderCard(matched, rect);
+        renderIntoTooltip(activeTooltip, matched);
       }
     }
 
@@ -499,9 +557,7 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     for (const node of toCheck) {
       const hit = findTightestTooltipCandidate(win, node, entries.values());
       if (hit) {
-        activeTooltip = hit.el;
-        activeWorkspaceId = hit.entry.workspaceId;
-        renderCard(hit.entry, hit.rect);
+        renderIntoTooltip(hit.el, hit.entry);
         return;
       }
     }
@@ -538,11 +594,6 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
   });
 
   observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
-  const dismiss = () => { if (activeTooltip) schedule(); };
-  win.addEventListener("pointerdown", hideCard, true);
-  win.addEventListener("keydown", hideCard, true);
-  win.addEventListener("blur", hideCard, false);
-  win.addEventListener("scroll", dismiss, true);
 
   return {
     set(entry) {
@@ -551,17 +602,12 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     },
     delete(workspaceId) {
       entries.delete(workspaceId);
-      if (activeWorkspaceId === workspaceId) hideCard();
+      if (activeWorkspaceId === workspaceId) clearExt();
     },
     dispose() {
       if (rafId !== null) win.cancelAnimationFrame?.(rafId);
       observer.disconnect();
-      win.removeEventListener("pointerdown", hideCard, true);
-      win.removeEventListener("keydown", hideCard, true);
-      win.removeEventListener("blur", hideCard, false);
-      win.removeEventListener("scroll", dismiss, true);
-      card?.remove();
-      card = null;
+      clearExt();
       entries.clear();
       pendingCandidates.clear();
     },

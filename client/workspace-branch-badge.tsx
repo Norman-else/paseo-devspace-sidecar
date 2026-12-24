@@ -37,6 +37,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
         title: workspace.title ?? workspace.name,
         name: workspace.name,
         shortDir: shortenHomePath(workspace.directory),
+        vpsBranch: workspace.branch,
         hostLabel: host.label,
         items: formatted.items.map((item) => ({
           branchLabel: item.branchLabel,
@@ -63,6 +64,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
       workspace?.title,
       workspace?.name,
       workspace?.directory,
+      workspace?.branch,
       host.label,
       theme.colors.surface1,
       theme.colors.border,
