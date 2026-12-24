@@ -197,13 +197,17 @@ export function watchChatFileLinks(
 }
 
 type DomRectLike = { left: number; top: number; bottom: number; width: number; height: number };
+type DomStyleLike = Record<string, string> & {
+  setProperty?(name: string, value: string, priority?: string): void;
+  removeProperty?(name: string): void;
+};
 type DomElementLike = {
   nodeType: number;
   isConnected?: boolean;
   parentElement?: DomElementLike | null;
   textContent: string | null;
   children?: ArrayLike<DomElementLike>;
-  style: Record<string, string>;
+  style: DomStyleLike;
   setAttribute(name: string, value: string): void;
   appendChild(child: unknown): void;
   replaceChildren(...nodes: unknown[]): void;
@@ -211,6 +215,7 @@ type DomElementLike = {
   addEventListener?(type: string, listener: (event?: unknown) => void): void;
   closest?(selector: string): DomElementLike | null;
   querySelector?(selector: string): DomElementLike | null;
+  querySelectorAll?(selector: string): ArrayLike<DomElementLike>;
   getAttribute?(name: string): string | null;
   getBoundingClientRect(): DomRectLike;
 };
@@ -458,107 +463,62 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     if (!doc.querySelectorAll) return;
     const keepHidden = new Set<DomElementLike>();
     const keepReordered = new Set<DomElementLike>();
-    const byBadgeLabel = new Map<string, WorkspaceHoverEntry[]>();
-    const byVisibleLabel = new Map<string, WorkspaceHoverEntry[]>();
-    for (const entry of entries.values()) {
-      if (entry.badgeAccessibilityLabel) {
-        const list = byBadgeLabel.get(entry.badgeAccessibilityLabel) ?? [];
-        list.push(entry);
-        byBadgeLabel.set(entry.badgeAccessibilityLabel, list);
-      }
-      if (entry.badgeLabel) {
-        const list = byVisibleLabel.get(entry.badgeLabel) ?? [];
-        list.push(entry);
-        byVisibleLabel.set(entry.badgeLabel, list);
-      }
-    }
 
-    const candidates: Array<{ el: DomElementLike; entries: WorkspaceHoverEntry[] }> = [];
-    const seenEl = new Set<DomElementLike>();
-
-    // 1. Primary lookup via aria-label / title if Paseo forwards accessibilityLabel to DOM.
-    const ariaNodes = doc.querySelectorAll(
-      '[aria-label^="本机分支："], [aria-label^="Host branch: "], [title^="本机分支："], [title^="Host branch: "]',
+    // Paseo's WorkspaceRowBadgeView renders `<div aria-label="本机分支：...">` directly inside `E.row`
+    // alongside `[data-testid="sidebar-workspace-branch"]` and `[data-testid^="host-badge-"]`.
+    const badgeNodes = doc.querySelectorAll(
+      '[aria-label^="本机分支："], [aria-label^="Host branch: "]',
     );
-    for (let i = 0; i < ariaNodes.length; i++) {
-      const el = ariaNodes[i];
-      if (!el || !el.isConnected || seenEl.has(el)) continue;
-      const key = el.getAttribute?.("aria-label") || el.getAttribute?.("title") || "";
-      const matched = byBadgeLabel.get(key);
-      if (matched?.length) {
-        seenEl.add(el);
-        candidates.push({ el, entries: matched });
-      }
-    }
 
-    // 2. Fallback lookup by exact badge text inside the left sidebar when WorkspaceRowBadge does not emit aria-label.
-    if (candidates.length === 0 && byVisibleLabel.size > 0) {
-      const allLeaves = doc.querySelectorAll("div, span");
-      for (let i = 0; i < allLeaves.length; i++) {
-        const el = allLeaves[i];
-        if (!el || !el.isConnected || seenEl.has(el)) continue;
-        if (el.children && el.children.length > 0) continue;
-        if (el.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) continue;
-        const text = (el.textContent ?? "").trim();
-        if (!text) continue;
-        const matched = byVisibleLabel.get(text);
-        if (!matched?.length) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0 || rect.left > 420) continue;
-        seenEl.add(el);
-        candidates.push({ el, entries: matched });
-      }
-    }
+    for (let i = 0; i < badgeNodes.length; i++) {
+      const badgeEl = badgeNodes[i];
+      if (!badgeEl || !badgeEl.isConnected) continue;
 
-    for (const { el: badgeEl, entries: matchingEntries } of candidates) {
-      // Walk up to the tightest horizontal flex row (`flex-direction: row`) containing both this badge and the host chip.
       let childInMetaRow: DomElementLike = badgeEl;
       let metaRow: DomElementLike | null = null;
       let probe: DomElementLike | null = badgeEl.parentElement ?? null;
-      for (let up = 0; up < 8 && probe; up++) {
-        const text = (probe.textContent ?? "").replace(/\s+/g, " ").trim();
-        const hasHost = matchingEntries.some((e) => e.hostLabel && text.includes(e.hostLabel));
-        if (hasHost && (probe.children?.length ?? 0) >= 2) {
-          const cs = win.getComputedStyle?.(probe);
-          if (!cs || cs.flexDirection === "row" || cs.flexDirection === "row-reverse") {
-            metaRow = probe;
-            break;
-          }
+      for (let up = 0; up < 4 && probe; up++) {
+        const hasNativeSibling = Boolean(
+          probe.querySelector?.('[data-testid^="host-badge-"], [data-testid="sidebar-workspace-branch"]'),
+        );
+        if (hasNativeSibling) {
+          metaRow = probe;
+          break;
         }
         childInMetaRow = probe;
         probe = probe.parentElement ?? null;
       }
-      if (!metaRow || !metaRow.children) continue;
+      if (!metaRow) continue;
 
-      // Place our host branch badge first in the meta line (where Paseo's native branch sits).
+      // Move our Host Desk branch badge into the native left branch slot (before `US VPS Claude`).
       keepReordered.add(childInMetaRow);
       if (!reorderedSidebarBadges.has(childInMetaRow)) {
         reorderedSidebarBadges.set(childInMetaRow, childInMetaRow.style.order ?? "");
       }
       if (childInMetaRow.style.order !== "-1") {
-        childInMetaRow.style.order = "-1";
+        if (childInMetaRow.style.setProperty) {
+          childInMetaRow.style.setProperty("order", "-1", "important");
+        } else {
+          childInMetaRow.style.order = "-1";
+        }
       }
 
-      // Hide any sibling native VPS branch chip on that exact row so there is never a duplicate branch.
-      const vpsBranches = new Set(
-        matchingEntries
-          .map((e) => e.vpsBranch?.trim())
-          .filter((b): b is string => Boolean(b)),
-      );
-      if (!vpsBranches.size) continue;
-      const hostLabels = new Set(matchingEntries.map((e) => e.hostLabel.trim()).filter(Boolean));
-      for (let j = 0; j < metaRow.children.length; j++) {
-        const sib = metaRow.children[j];
-        if (!sib || sib === childInMetaRow || sib.nodeType !== 1) continue;
-        const sibText = (sib.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (!sibText || hostLabels.has(sibText)) continue;
-        if (vpsBranches.has(sibText)) {
-          keepHidden.add(sib);
-          if (!hiddenSidebarBranchChips.has(sib)) {
-            hiddenSidebarBranchChips.set(sib, sib.style.display ?? "");
+      // Hide Paseo's duplicate native VPS branch chip on this exact row (React-safe `display: none`).
+      const nativeBranches = metaRow.querySelectorAll?.('[data-testid="sidebar-workspace-branch"]');
+      if (nativeBranches) {
+        for (let j = 0; j < nativeBranches.length; j++) {
+          const nativeBranch = nativeBranches[j];
+          if (!nativeBranch || nativeBranch === childInMetaRow) continue;
+          keepHidden.add(nativeBranch);
+          if (!hiddenSidebarBranchChips.has(nativeBranch)) {
+            hiddenSidebarBranchChips.set(nativeBranch, nativeBranch.style.display ?? "");
           }
-          if (sib.style.display !== "none") {
-            sib.style.display = "none";
+          if (nativeBranch.style.display !== "none") {
+            if (nativeBranch.style.setProperty) {
+              nativeBranch.style.setProperty("display", "none", "important");
+            } else {
+              nativeBranch.style.display = "none";
+            }
           }
         }
       }
@@ -566,13 +526,19 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
     for (const [el, prev] of [...hiddenSidebarBranchChips.entries()]) {
       if (!keepHidden.has(el)) {
-        if (el.isConnected) el.style.display = prev;
+        if (el.isConnected) {
+          if (prev) el.style.display = prev;
+          else el.style.removeProperty?.("display");
+        }
         hiddenSidebarBranchChips.delete(el);
       }
     }
     for (const [el, prev] of [...reorderedSidebarBadges.entries()]) {
       if (!keepReordered.has(el)) {
-        if (el.isConnected) el.style.order = prev;
+        if (el.isConnected) {
+          if (prev) el.style.order = prev;
+          else el.style.removeProperty?.("order");
+        }
         reorderedSidebarBadges.delete(el);
       }
     }
