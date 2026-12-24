@@ -319,6 +319,7 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
+      badgeAccessibilityLabel: "Host branch: master",
       items: [{ branchLabel: "master", macPath: "~/PersonalRepos/Navi", worktree: false, tone: "success" }],
       colors,
     },
@@ -328,6 +329,7 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
+      badgeAccessibilityLabel: "Host branch: Navi · feat/chat-reply-feedback (+1)",
       items: [
         { branchLabel: "Navi · feat/chat-reply-feedback", macPath: "~/.devspace/worktrees/Navi-3e48aae1", worktree: true, tone: "info" },
         { branchLabel: "mercaso-connector · master", macPath: "~/Infras/mercaso-connector", worktree: false, tone: "success" },

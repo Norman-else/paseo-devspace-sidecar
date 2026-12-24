@@ -219,6 +219,7 @@ type DomDocumentLike = {
   body: DomElementLike | null;
   createElement(tag: string): DomElementLike;
   createElementNS(ns: string, tag: string): DomElementLike;
+  querySelectorAll?(selector: string): ArrayLike<DomElementLike>;
 };
 type DomWindowLike = {
   innerHeight?: number;
@@ -430,8 +431,110 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
   let activeWorkspaceId: string | null = null;
   let lastRenderKey = "";
   let hiddenRows: Array<{ el: DomElementLike; prevDisplay: string }> = [];
+  const hiddenSidebarBranchChips = new Map<DomElementLike, string>();
+  const reorderedSidebarBadges = new Map<DomElementLike, string>();
   let rafId: number | null = null;
   const pendingCandidates = new Set<DomElementLike>();
+
+  const restoreSidebarRowOverrides = () => {
+    for (const [el, prev] of hiddenSidebarBranchChips) {
+      if (el.isConnected) el.style.display = prev;
+    }
+    hiddenSidebarBranchChips.clear();
+    for (const [el, prev] of reorderedSidebarBadges) {
+      if (el.isConnected) el.style.order = prev;
+    }
+    reorderedSidebarBadges.clear();
+  };
+
+  /**
+   * For every sidebar row where Host Desk renders a Mac/PC branch badge:
+   * - Hides the duplicate native VPS branch chip (via `display: none`, React-safe) so users can
+   *   keep Paseo's global Branch toggle enabled for local-only workspaces.
+   * - Moves the Host Desk branch badge into the native branch slot (left of `US VPS Claude`) via CSS `order: -1`.
+   */
+  const syncSidebarBranchRows = () => {
+    if (!doc.querySelectorAll) return;
+    const badgeNodes = doc.querySelectorAll('[aria-label^="本机分支："], [aria-label^="Host branch: "]');
+    const keepHidden = new Set<DomElementLike>();
+    const keepReordered = new Set<DomElementLike>();
+    const byBadgeLabel = new Map<string, WorkspaceHoverEntry[]>();
+    for (const entry of entries.values()) {
+      const list = byBadgeLabel.get(entry.badgeAccessibilityLabel) ?? [];
+      list.push(entry);
+      byBadgeLabel.set(entry.badgeAccessibilityLabel, list);
+    }
+
+    for (let i = 0; i < badgeNodes.length; i++) {
+      const badgeEl = badgeNodes[i];
+      if (!badgeEl || !badgeEl.isConnected) continue;
+      const aria = badgeEl.getAttribute?.("aria-label") ?? "";
+      const matchingEntries = byBadgeLabel.get(aria);
+      if (!matchingEntries?.length) continue;
+
+      // Walk up 1..3 levels to find the sidebar meta-line flex row that also contains the host chip (or sibling chips).
+      let childInMetaRow: DomElementLike = badgeEl;
+      let metaRow: DomElementLike | null = null;
+      let probe: DomElementLike | null = badgeEl.parentElement ?? null;
+      for (let up = 0; up < 4 && probe; up++) {
+        const text = (probe.textContent ?? "").replace(/\s+/g, " ").trim();
+        const hasHost = matchingEntries.some((e) => e.hostLabel && text.includes(e.hostLabel));
+        if (hasHost && (probe.children?.length ?? 0) >= 2) {
+          metaRow = probe;
+          break;
+        }
+        childInMetaRow = probe;
+        probe = probe.parentElement ?? null;
+      }
+      if (!metaRow || !metaRow.children) continue;
+
+      // Place our host branch badge first in the meta line (where Paseo's native branch sits).
+      keepReordered.add(childInMetaRow);
+      if (!reorderedSidebarBadges.has(childInMetaRow)) {
+        reorderedSidebarBadges.set(childInMetaRow, childInMetaRow.style.order ?? "");
+      }
+      if (childInMetaRow.style.order !== "-1") {
+        childInMetaRow.style.order = "-1";
+      }
+
+      // Hide any sibling native VPS branch chip on that exact row so there is never a duplicate branch.
+      const vpsBranches = new Set(
+        matchingEntries
+          .map((e) => e.vpsBranch?.trim())
+          .filter((b): b is string => Boolean(b)),
+      );
+      if (!vpsBranches.size) continue;
+      const hostLabels = new Set(matchingEntries.map((e) => e.hostLabel.trim()).filter(Boolean));
+      for (let j = 0; j < metaRow.children.length; j++) {
+        const sib = metaRow.children[j];
+        if (!sib || sib === childInMetaRow || sib.nodeType !== 1) continue;
+        const sibText = (sib.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!sibText || hostLabels.has(sibText)) continue;
+        if (vpsBranches.has(sibText)) {
+          keepHidden.add(sib);
+          if (!hiddenSidebarBranchChips.has(sib)) {
+            hiddenSidebarBranchChips.set(sib, sib.style.display ?? "");
+          }
+          if (sib.style.display !== "none") {
+            sib.style.display = "none";
+          }
+        }
+      }
+    }
+
+    for (const [el, prev] of [...hiddenSidebarBranchChips.entries()]) {
+      if (!keepHidden.has(el)) {
+        if (el.isConnected) el.style.display = prev;
+        hiddenSidebarBranchChips.delete(el);
+      }
+    }
+    for (const [el, prev] of [...reorderedSidebarBadges.entries()]) {
+      if (!keepReordered.has(el)) {
+        if (el.isConnected) el.style.order = prev;
+        reorderedSidebarBadges.delete(el);
+      }
+    }
+  };
 
   const restoreHiddenRows = () => {
     for (const item of hiddenRows) {
@@ -726,9 +829,12 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     rafId = null;
     if (!entries.size) {
       pendingCandidates.clear();
+      restoreSidebarRowOverrides();
       clearExt();
       return;
     }
+
+    syncSidebarBranchRows();
 
     if (activeTooltip) {
       const rect = isFloatingTooltipRect(win, activeTooltip);
@@ -786,15 +892,17 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
   return {
     set(entry) {
       entries.set(entry.workspaceId, entry);
-      if (activeWorkspaceId === entry.workspaceId && activeTooltip) schedule();
+      schedule();
     },
     delete(workspaceId) {
       entries.delete(workspaceId);
       if (activeWorkspaceId === workspaceId) clearExt();
+      schedule();
     },
     dispose() {
       if (rafId !== null) win.cancelAnimationFrame?.(rafId);
       observer.disconnect();
+      restoreSidebarRowOverrides();
       clearExt();
       entries.clear();
       pendingCandidates.clear();
