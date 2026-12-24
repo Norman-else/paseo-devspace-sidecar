@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -19,7 +19,7 @@ import { useMessages } from "./messages";
 import { Spinner } from "./spinner";
 import type { Colors } from "./review-ui";
 
-function ActionButton({
+function Button({
   label,
   icon,
   colors,
@@ -52,7 +52,7 @@ function ActionButton({
       onHoverOut={() => setHover(false)}
       style={({ pressed }) => ({
         minHeight: compact ? 30 : 34,
-        paddingHorizontal: compact ? 10 : 12,
+        paddingHorizontal: compact ? 10 : 14,
         paddingVertical: compact ? 5 : 7,
         borderRadius: 6,
         borderWidth: 1,
@@ -61,7 +61,7 @@ function ActionButton({
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
+        opacity: disabled ? 0.45 : pressed ? 0.78 : 1,
       })}
     >
       {icon ? <Icon name={icon} size={14} color={fg} /> : null}
@@ -70,29 +70,32 @@ function ActionButton({
   );
 }
 
-function StatusBadge({ label, tone, colors }: { label: string; tone: "ok" | "muted" | "warn" | "danger"; colors: Colors }) {
-  const color = tone === "ok" ? colors.statusSuccess : tone === "warn" ? colors.statusWarning : tone === "danger" ? colors.statusDanger : colors.foregroundMuted;
+function Card({ colors, children, highlight }: { colors: Colors; children: React.ReactNode; highlight?: "ok" | "danger" }) {
   return (
-    <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, flexDirection: "row", alignItems: "center", gap: 5 }}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
-      <Text style={{ color: tone === "muted" ? colors.foregroundMuted : colors.foreground, fontSize: 11, fontWeight: "500" }}>{label}</Text>
-    </View>
-  );
-}
-
-function SectionCard({ title, subtitle, colors, children }: { title: string; subtitle?: string; colors: Colors; children: React.ReactNode }) {
-  return (
-    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface1, padding: 14, gap: 10 }}>
-      <View style={{ gap: 2 }}>
-        <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{title}</Text>
-        {subtitle ? <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{subtitle}</Text> : null}
-      </View>
+    <View
+      style={{
+        borderWidth: 1,
+        borderColor: highlight === "ok" ? colors.statusSuccess : highlight === "danger" ? colors.statusDanger : colors.border,
+        borderRadius: 8,
+        backgroundColor: colors.surface1,
+        padding: 14,
+        gap: 10,
+      }}
+    >
       {children}
     </View>
   );
 }
 
-function InputField({
+function StepNumber({ n, colors }: { n: number; colors: Colors }) {
+  return (
+    <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" }}>
+      <Text style={{ color: colors.foreground, fontSize: 11, fontWeight: "700" }}>{n}</Text>
+    </View>
+  );
+}
+
+function Field({
   label,
   value,
   onChangeText,
@@ -110,8 +113,8 @@ function InputField({
   secureTextEntry?: boolean;
 }) {
   return (
-    <View style={{ gap: 4 }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{label}</Text>
+    <View style={{ gap: 5 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
       <TextInput
         value={value}
         onChangeText={onChangeText}
@@ -122,7 +125,7 @@ function InputField({
         autoCapitalize="none"
         autoCorrect={false}
         style={{
-          minHeight: multiline ? 68 : 34,
+          minHeight: multiline ? 64 : 34,
           paddingHorizontal: 10,
           paddingVertical: 7,
           borderRadius: 6,
@@ -134,28 +137,6 @@ function InputField({
           textAlignVertical: multiline ? "top" : "center",
         }}
       />
-    </View>
-  );
-}
-
-function HealthRow({ health, colors }: { health: SourceHealth; colors: Colors }) {
-  const { t, translateBackend } = useMessages();
-  return (
-    <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: health.ok ? colors.statusSuccess : colors.statusDanger, gap: 3 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name={health.ok ? "CircleCheck" : "CircleAlert"} size={14} color={health.ok ? colors.statusSuccess : colors.statusDanger} />
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flex: 1 }}>
-          {health.ok
-            ? t("connectHealthOk", { count: health.workspaceCount ?? 0, ms: health.latencyMs })
-            : t("connectHealthFail")}
-        </Text>
-      </View>
-      {health.ok && health.providers?.length ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("connectHealthProviders", { providers: health.providers.join(", ") })}</Text>
-      ) : null}
-      {!health.ok && health.error ? (
-        <Text selectable style={{ color: colors.statusDanger, fontSize: 11, lineHeight: 16 }}>{translateBackend(health.error)}</Text>
-      ) : null}
     </View>
   );
 }
@@ -181,10 +162,20 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   });
 
   const status = statusQuery.data;
-  const [roleTab, setRoleTab] = useState<"local" | "remote" | null>(null);
-  const effectiveTab: "local" | "remote" = roleTab ?? (status?.mode === "remote" ? "remote" : status?.platform === "linux" ? "remote" : "local");
+  // Remote VPS view when already in remote mode, or on Linux (typical VPS before first pairing).
+  const isVpsSide = status?.mode === "remote" || status?.platform === "linux";
 
-  // Local side state
+  const [testing, setTesting] = useState(false);
+  const [healthByEndpoint, setHealthByEndpoint] = useState<Record<string, SourceHealth>>({});
+  const autoTestedKey = useRef("");
+
+  // Collapsible disclosure states — keep the default view super clean!
+  const [showAddRemoteForm, setShowAddRemoteForm] = useState(false);
+  const [showManualLocal, setShowManualLocal] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showManualFields, setShowManualFields] = useState(false);
+
+  // Local Mac/Windows state
   const [sshHost, setSshHost] = useState("");
   const [tunnelPort, setTunnelPort] = useState("");
   const [settingUpTunnel, setSettingUpTunnel] = useState(false);
@@ -192,18 +183,15 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const [copyingBundle, setCopyingBundle] = useState(false);
   const [manualCmd, setManualCmd] = useState<string | null>(null);
 
-  // Remote side state
+  // Remote VPS pairing form state
   const [pairingInput, setPairingInput] = useState("");
-  const [showManualRemote, setShowManualRemote] = useState(false);
   const [manualEndpoint, setManualEndpoint] = useState("");
   const [manualToken, setManualToken] = useState("");
   const [manualName, setManualName] = useState("");
   const [asAdditional, setAsAdditional] = useState(false);
   const [savingRemote, setSavingRemote] = useState(false);
 
-  // Health & alias state
-  const [testing, setTesting] = useState(false);
-  const [healthByEndpoint, setHealthByEndpoint] = useState<Record<string, SourceHealth>>({});
+  // Advanced MCP aliases state
   const [serversInput, setServersInput] = useState("");
   const [serversDirty, setServersDirty] = useState(false);
   const [savingServers, setSavingServers] = useState(false);
@@ -213,6 +201,23 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       setServersInput(status.desktopCommanderServers.join(", "));
     }
   }, [status, serversDirty]);
+
+  // Auto-check connection health once on open when in remote mode so the user immediately sees green/red status.
+  useEffect(() => {
+    if (!status || status.mode !== "remote" || !status.sources.length) return;
+    const key = `${host.id}:${status.sources.map((s) => s.endpoint).join(",")}`;
+    if (autoTestedKey.current === key) return;
+    autoTestedKey.current = key;
+    setTesting(true);
+    void testCall({})
+      .then((res) => {
+        const next: Record<string, SourceHealth> = {};
+        for (const item of res.results) next[item.endpoint] = item;
+        setHealthByEndpoint(next);
+      })
+      .catch(() => {})
+      .finally(() => setTesting(false));
+  }, [host.id, status, testCall]);
 
   const parsedPreview = useMemo(() => {
     const trimmed = pairingInput.trim();
@@ -226,6 +231,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   }, [pairingInput, t]);
 
   const invalidateAll = () => {
+    autoTestedKey.current = "";
     void statusQuery.refetch();
     void queryClient.invalidateQueries({ queryKey: ["host-desk-context-v3", host.id] });
   };
@@ -239,11 +245,8 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
         for (const item of res.results) next[item.endpoint] = item;
         return next;
       });
-      if (res.results.every((item) => item.ok)) {
-        toast.show(t("connectTestPassed"));
-      } else {
-        toast.error(t("connectTestFailed"));
-      }
+      if (res.results.every((item) => item.ok)) toast.show(t("connectTestPassed"));
+      else toast.error(t("connectTestFailed"));
     } catch (error) {
       toast.error(translateBackend(error instanceof Error ? error.message : t("connectTestFailed")));
     } finally {
@@ -299,16 +302,10 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
         configureRemote: true,
       });
       if (res.verified) {
-        setTunnelOutcome({
-          ok: true,
-          text: t("connectAutoSuccess", { endpoint: res.endpoint, count: res.workspaceCount ?? 0 }),
-        });
+        setTunnelOutcome({ ok: true, text: t("connectAutoSuccess", { count: res.workspaceCount ?? 0 }) });
         toast.show(t("connectAutoDoneToast"));
       } else {
-        setTunnelOutcome({
-          ok: false,
-          text: res.error ?? t("connectAutoVerifyPending", { endpoint: res.endpoint }),
-        });
+        setTunnelOutcome({ ok: false, text: res.error ?? t("connectAutoVerifyPending") });
         toast.error(t("connectTestFailed"));
       }
       invalidateAll();
@@ -335,6 +332,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       setPairingInput("");
       setManualToken("");
       if (res.test.ok) {
+        setShowAddRemoteForm(false);
         toast.show(t("connectSavedConnected", { count: res.test.workspaceCount ?? 0 }));
       } else {
         toast.show(t("connectSavedUnreachable"));
@@ -373,278 +371,329 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
     }
   };
 
+  const remoteStatuses = status?.mode === "remote" ? status.sources.map((s) => healthByEndpoint[s.endpoint]) : [];
+  const allRemoteOk = status?.mode === "remote" && status.sources.length > 0 && remoteStatuses.every((h) => h?.ok === true);
+  const anyRemoteFailed = status?.mode === "remote" && remoteStatuses.some((h) => h && !h.ok);
+  const shouldShowRemoteForm = isVpsSide && (status?.mode !== "remote" || showAddRemoteForm);
+
   return (
     <ScrollView
       testID="host-desk-connect-panel"
       style={{ flex: 1, minWidth: 0, backgroundColor: colors.surface0 }}
-      contentContainerStyle={{ padding: 16, gap: 14, maxWidth: 680, width: "100%", alignSelf: "center" }}
+      contentContainerStyle={{ padding: 16, gap: 14, maxWidth: 640, width: "100%", alignSelf: "center" }}
     >
-      <View style={{ gap: 4 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name="Link" size={18} color={colors.accent} />
-          <Text style={{ color: colors.foreground, fontSize: 16, fontWeight: "600", flex: 1 }}>{t("connectTitle")}</Text>
-          <ActionButton label={t("connectTestNow")} icon="Activity" colors={colors} compact disabled={testing || statusQuery.isLoading} onPress={() => void runHealthTest()} />
-        </View>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("connectSubtitle")}</Text>
-      </View>
-
       {statusQuery.isLoading ? (
-        <View style={{ padding: 24, alignItems: "center" }}><Spinner size={18} color={colors.foregroundMuted} /></View>
+        <View style={{ padding: 28, alignItems: "center" }}><Spinner size={18} color={colors.foregroundMuted} /></View>
       ) : statusQuery.error || !status ? (
-        <SectionCard title={t("connectStatusError")} colors={colors}>
+        <Card colors={colors} highlight="danger">
+          <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("connectStatusError")}</Text>
           <Text selectable style={{ color: colors.statusDanger, fontSize: 12 }}>
             {translateBackend(statusQuery.error instanceof Error ? statusQuery.error.message : t("connectStatusError"))}
           </Text>
-          <ActionButton label={t("retry")} icon="RefreshCw" colors={colors} compact onPress={() => void statusQuery.refetch()} />
-        </SectionCard>
-      ) : (
+          <View style={{ flexDirection: "row" }}>
+            <Button label={t("retry")} icon="RefreshCw" colors={colors} compact onPress={() => void statusQuery.refetch()} />
+          </View>
+        </Card>
+      ) : isVpsSide ? (
         <>
-          <SectionCard
-            title={t("connectCurrentHost", { host: status.hostname })}
-            subtitle={status.mode === "local" ? t("connectModeLocalDesc") : t("connectModeRemoteDesc")}
-            colors={colors}
-          >
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              <StatusBadge
-                label={status.mode === "local" ? t("connectBadgeLocal") : t("connectBadgeRemote")}
-                tone="ok"
-                colors={colors}
+          {/* 1. VPS Connection Status Summary */}
+          <Card colors={colors} highlight={allRemoteOk ? "ok" : anyRemoteFailed ? "danger" : undefined}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon
+                name={status.mode !== "remote" ? "Unplug" : testing ? "RefreshCw" : allRemoteOk ? "CircleCheck" : anyRemoteFailed ? "CircleAlert" : "Link"}
+                size={18}
+                color={status.mode !== "remote" ? colors.statusWarning : allRemoteOk ? colors.statusSuccess : anyRemoteFailed ? colors.statusDanger : colors.foregroundMuted}
               />
-              {status.mode === "local" ? (
-                <StatusBadge
-                  label={status.bridgeRunning ? t("connectBadgeBridgeOn", { port: status.localPort ?? 7677 }) : t("connectBadgeBridgeOff")}
-                  tone={status.bridgeRunning ? "ok" : "danger"}
-                  colors={colors}
-                />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
+                  {status.mode !== "remote"
+                    ? t("connectVpsUnpairedTitle")
+                    : testing
+                      ? t("connectChecking")
+                      : allRemoteOk
+                        ? t("connectVpsConnectedTitle")
+                        : anyRemoteFailed
+                          ? t("connectVpsOfflineTitle")
+                          : t("connectVpsConfiguredTitle")}
+                </Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+                  {status.mode !== "remote"
+                    ? t("connectVpsUnpairedHelp")
+                    : allRemoteOk
+                      ? t("connectVpsConnectedHelp")
+                      : anyRemoteFailed
+                        ? t("connectVpsOfflineHelp")
+                        : t("connectVpsConfiguredHelp")}
+                </Text>
+              </View>
+              {status.mode === "remote" ? (
+                <Button label={t("connectTestNow")} icon="RefreshCw" colors={colors} compact disabled={testing} onPress={() => void runHealthTest()} />
               ) : null}
-              <StatusBadge
-                label={status.detected.devspaceDb ? t("connectBadgeDevSpaceOn") : t("connectBadgeDevSpaceOff")}
-                tone={status.detected.devspaceDb ? "ok" : "muted"}
-                colors={colors}
-              />
-              <StatusBadge
-                label={status.detected.desktopCommanderConfig ? t("connectBadgeDcOn") : t("connectBadgeDcOff")}
-                tone={status.detected.desktopCommanderConfig ? "ok" : "muted"}
-                colors={colors}
-              />
             </View>
 
-            {status.mode === "local" && status.localPort && healthByEndpoint[`http://127.0.0.1:${status.localPort}`] ? (
-              <HealthRow health={healthByEndpoint[`http://127.0.0.1:${status.localPort}`]} colors={colors} />
-            ) : null}
-
             {status.mode === "remote" && status.sources.length ? (
-              <View style={{ gap: 8, marginTop: 4 }}>
+              <View style={{ gap: 8, marginTop: 2 }}>
                 {status.sources.map((src) => {
                   const health = healthByEndpoint[src.endpoint];
                   return (
-                    <View key={`${src.index}:${src.endpoint}`} style={{ padding: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, gap: 6 }}>
+                    <View key={`${src.index}:${src.endpoint}`} style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border, gap: 4 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: health ? (health.ok ? colors.statusSuccess : colors.statusDanger) : colors.foregroundMuted }} />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }} numberOfLines={1}>
-                            {src.name}{src.primary ? ` · ${t("connectPrimary")}` : ""}
+                            {src.name}
                           </Text>
-                          <Text selectable style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>{src.endpoint}</Text>
+                          <Text style={{ color: health?.ok ? colors.statusSuccess : health ? colors.statusDanger : colors.foregroundMuted, fontSize: 11 }} numberOfLines={2}>
+                            {health
+                              ? health.ok
+                                ? t("connectHealthOk", { count: health.workspaceCount ?? 0, ms: health.latencyMs })
+                                : translateBackend(health.error ?? t("connectHealthFail"))
+                              : t("connectChecking")}
+                          </Text>
                         </View>
-                        <ActionButton label={t("connectTestShort")} colors={colors} compact disabled={testing} onPress={() => void runHealthTest(src.index)} />
-                        <ActionButton label={t("connectRemove")} colors={colors} compact danger onPress={() => void removeSource(src.index)} />
+                        <Button label={t("connectRemove")} colors={colors} compact danger onPress={() => void removeSource(src.index)} />
                       </View>
-                      {health ? <HealthRow health={health} colors={colors} /> : null}
                     </View>
                   );
                 })}
               </View>
             ) : null}
-          </SectionCard>
 
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <ActionButton
-              label={t("connectRoleLocal")}
-              icon="Laptop"
-              colors={colors}
-              primary={effectiveTab === "local"}
-              onPress={() => setRoleTab("local")}
-            />
-            <ActionButton
-              label={t("connectRoleRemote")}
-              icon="Server"
-              colors={colors}
-              primary={effectiveTab === "remote"}
-              onPress={() => setRoleTab("remote")}
-            />
-          </View>
-
-          {effectiveTab === "local" ? (
-            status.mode !== "local" ? (
-              <SectionCard title={t("connectAlreadyRemoteTitle")} subtitle={t("connectAlreadyRemoteHelp")} colors={colors}>
-                <ActionButton label={t("connectSwitchToRemoteTab")} icon="ArrowRight" colors={colors} onPress={() => setRoleTab("remote")} />
-              </SectionCard>
-            ) : (
-              <>
-                {status.canAutoSetupTunnel ? (
-                  <SectionCard
-                    title={t("connectAutoTitle")}
-                    subtitle={status.detected.devspaceAdapter ? t("connectAutoDevSpaceHelp") : t("connectAutoTunnelHelp")}
-                    colors={colors}
-                  >
-                    <InputField
-                      label={t("connectSshHostLabel")}
-                      value={sshHost}
-                      onChangeText={setSshHost}
-                      placeholder={t("connectSshHostPlaceholder")}
-                      colors={colors}
-                    />
-                    <InputField
-                      label={t("connectRemotePortLabel")}
-                      value={tunnelPort}
-                      onChangeText={setTunnelPort}
-                      placeholder={status.detected.devspaceAdapter ? "7676" : status.platform === "win32" ? "17678" : "17677"}
-                      colors={colors}
-                    />
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                      <ActionButton
-                        label={settingUpTunnel ? t("connectSettingUp") : t("connectAutoButton")}
-                        icon="Zap"
-                        colors={colors}
-                        primary
-                        disabled={settingUpTunnel}
-                        onPress={() => void runAutoSetup()}
-                      />
-                    </View>
-                    {tunnelOutcome ? (
-                      <Text selectable style={{ color: tunnelOutcome.ok ? colors.statusSuccess : colors.statusDanger, fontSize: 12, lineHeight: 18 }}>
-                        {tunnelOutcome.text}
-                      </Text>
-                    ) : null}
-                  </SectionCard>
-                ) : null}
-
-                <SectionCard title={t("connectManualLocalTitle")} subtitle={t("connectManualLocalHelp")} colors={colors}>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                    <ActionButton
-                      label={t("connectCopyBundle")}
-                      icon="Copy"
-                      colors={colors}
-                      primary={!status.canAutoSetupTunnel}
-                      disabled={copyingBundle}
-                      onPress={() => void copyPairingCode()}
-                    />
-                    <ActionButton
-                      label={t("connectCopyTunnelCmd")}
-                      icon="Terminal"
-                      colors={colors}
-                      disabled={copyingBundle}
-                      onPress={() => void copyTunnelCommand()}
-                    />
-                  </View>
-                  {manualCmd ? (
-                    <View style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
-                      <Text selectable style={{ color: colors.foreground, fontSize: 11, fontFamily: "monospace" }}>{manualCmd}</Text>
-                    </View>
-                  ) : null}
-                </SectionCard>
-              </>
-            )
-          ) : (
-            <SectionCard title={t("connectRemoteFormTitle")} subtitle={t("connectRemoteFormHelp")} colors={colors}>
-              <InputField
-                label={t("connectPasteBundleLabel")}
-                value={pairingInput}
-                onChangeText={setPairingInput}
-                placeholder="paseo-host-desk-pair:v1:..."
-                colors={colors}
-                multiline
-              />
-              {parsedPreview ? (
-                parsedPreview.ok ? (
-                  <View style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.statusSuccess, gap: 2 }}>
-                    <Text style={{ color: colors.statusSuccess, fontSize: 12, fontWeight: "600" }}>
-                      {t("connectBundleRecognized", { name: parsedPreview.parsed.name })}
-                    </Text>
-                    <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{parsedPreview.endpoint}</Text>
-                  </View>
-                ) : (
-                  <Text style={{ color: colors.statusDanger, fontSize: 12 }}>{parsedPreview.error}</Text>
-                )
-              ) : null}
-
-              {status.mode === "remote" ? (
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: asAdditional }}
-                  onPress={() => setAsAdditional((v) => !v)}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}
-                >
-                  <Icon name={asAdditional ? "CheckSquare" : "Square"} size={15} color={asAdditional ? colors.accent : colors.foregroundMuted} />
-                  <Text style={{ color: colors.foreground, fontSize: 12 }}>{t("connectAddAdditionalHost")}</Text>
-                </Pressable>
-              ) : null}
-
-              <Pressable accessibilityRole="button" onPress={() => setShowManualRemote((v) => !v)} style={{ alignSelf: "flex-start", paddingVertical: 2 }}>
-                <Text style={{ color: colors.accent, fontSize: 12 }}>{showManualRemote ? t("connectHideAdvanced") : t("connectShowAdvanced")}</Text>
-              </Pressable>
-
-              {showManualRemote ? (
-                <View style={{ gap: 8 }}>
-                  <InputField
-                    label={t("connectEndpointLabel")}
-                    value={manualEndpoint}
-                    onChangeText={setManualEndpoint}
-                    placeholder="http://127.0.0.1:17677"
-                    colors={colors}
-                  />
-                  <InputField
-                    label={t("connectTokenLabel")}
-                    value={manualToken}
-                    onChangeText={setManualToken}
-                    placeholder={t("connectTokenPlaceholder")}
-                    colors={colors}
-                    secureTextEntry
-                  />
-                  <InputField
-                    label={t("connectNameLabel")}
-                    value={manualName}
-                    onChangeText={setManualName}
-                    placeholder="mac-studio"
-                    colors={colors}
-                  />
-                </View>
-              ) : null}
-
+            {status.mode === "remote" ? (
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                <ActionButton
-                  label={savingRemote ? t("connectSaving") : t("connectSaveAndTest")}
-                  icon="Check"
+                <Button
+                  label={showAddRemoteForm ? t("connectHideForm") : t("connectAddOrReplace")}
+                  icon={showAddRemoteForm ? "ChevronUp" : "Plus"}
                   colors={colors}
-                  primary
-                  disabled={savingRemote || (!pairingInput.trim() && (!manualEndpoint.trim() || !manualToken.trim()))}
-                  onPress={() => void saveRemote()}
+                  compact
+                  onPress={() => setShowAddRemoteForm((v) => !v)}
                 />
               </View>
-            </SectionCard>
-          )}
+            ) : null}
+          </Card>
 
-          <SectionCard title={t("connectAliasesTitle")} subtitle={t("connectAliasesHelp")} colors={colors}>
-            <InputField
-              label={t("connectAliasesLabel")}
-              value={serversInput}
-              onChangeText={(val) => { setServersInput(val); setServersDirty(true); }}
-              placeholder="mac-fs, local-dc"
-              colors={colors}
-            />
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <ActionButton
-                label={savingServers ? t("filesSaving") : t("connectSaveAliases")}
-                icon="Save"
-                colors={colors}
-                compact
-                disabled={savingServers || !serversDirty}
-                onPress={() => void saveServerAliases()}
+          {/* 2. Simple 2-step pairing guide (shown immediately when unpaired, or on demand when already paired) */}
+          {shouldShowRemoteForm ? (
+            <Card colors={colors}>
+              <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("connectVpsStepsTitle")}</Text>
+
+              <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+                <StepNumber n={1} colors={colors} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "500" }}>{t("connectVpsStep1Title")}</Text>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("connectVpsStep1Help")}</Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+                <StepNumber n={2} colors={colors} />
+                <View style={{ flex: 1, gap: 8 }}>
+                  <View style={{ gap: 2 }}>
+                    <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "500" }}>{t("connectVpsStep2Title")}</Text>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("connectVpsStep2Help")}</Text>
+                  </View>
+
+                  <Field
+                    label={t("connectPasteBundleLabel")}
+                    value={pairingInput}
+                    onChangeText={setPairingInput}
+                    placeholder="paseo-host-desk-pair:v1:..."
+                    colors={colors}
+                    multiline
+                  />
+
+                  {parsedPreview ? (
+                    parsedPreview.ok ? (
+                      <Text style={{ color: colors.statusSuccess, fontSize: 12, fontWeight: "500" }}>
+                        ✓ {t("connectBundleRecognized", { name: parsedPreview.parsed.name })}
+                      </Text>
+                    ) : (
+                      <Text style={{ color: colors.statusDanger, fontSize: 12 }}>{parsedPreview.error}</Text>
+                    )
+                  ) : null}
+
+                  {status.mode === "remote" ? (
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: asAdditional }}
+                      onPress={() => setAsAdditional((v) => !v)}
+                      style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 }}
+                    >
+                      <Icon name={asAdditional ? "CheckSquare" : "Square"} size={15} color={asAdditional ? colors.accent : colors.foregroundMuted} />
+                      <Text style={{ color: colors.foreground, fontSize: 12 }}>{t("connectAddAdditionalHost")}</Text>
+                    </Pressable>
+                  ) : null}
+
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    <Button
+                      label={savingRemote ? t("connectSaving") : t("connectSaveAndTest")}
+                      icon="Check"
+                      colors={colors}
+                      primary
+                      disabled={savingRemote || (!pairingInput.trim() && (!manualEndpoint.trim() || !manualToken.trim()))}
+                      onPress={() => void saveRemote()}
+                    />
+                    <Pressable accessibilityRole="button" onPress={() => setShowManualFields((v) => !v)} style={{ paddingHorizontal: 4, paddingVertical: 6 }}>
+                      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{showManualFields ? t("connectHideAdvanced") : t("connectShowAdvanced")}</Text>
+                    </Pressable>
+                  </View>
+
+                  {showManualFields ? (
+                    <View style={{ gap: 8, paddingTop: 4 }}>
+                      <Field label={t("connectEndpointLabel")} value={manualEndpoint} onChangeText={setManualEndpoint} placeholder="http://127.0.0.1:17677" colors={colors} />
+                      <Field label={t("connectTokenLabel")} value={manualToken} onChangeText={setManualToken} placeholder={t("connectTokenPlaceholder")} colors={colors} secureTextEntry />
+                      <Field label={t("connectNameLabel")} value={manualName} onChangeText={setManualName} placeholder="my-mac" colors={colors} />
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            </Card>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {/* Local Mac / Windows view */}
+          <Card colors={colors} highlight={status.bridgeRunning ? "ok" : "danger"}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon
+                name={status.bridgeRunning ? "CircleCheck" : "CircleAlert"}
+                size={18}
+                color={status.bridgeRunning ? colors.statusSuccess : colors.statusDanger}
               />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
+                  {status.bridgeRunning ? t("connectLocalReadyTitle") : t("connectLocalOfflineTitle")}
+                </Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+                  {status.bridgeRunning ? t("connectLocalReadyHelp") : t("connectLocalOfflineHelp")}
+                </Text>
+              </View>
             </View>
-          </SectionCard>
+            {status.detected.devspaceDb || status.detected.desktopCommanderConfig ? (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {status.detected.devspaceDb ? (
+                  <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>✓ {t("connectBadgeDevSpaceOn")}</Text>
+                  </View>
+                ) : null}
+                {status.detected.desktopCommanderConfig ? (
+                  <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>✓ {t("connectBadgeDcOn")}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </Card>
+
+          {/* Connect this local computer to a VPS */}
+          <Card colors={colors}>
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("connectLocalToVpsTitle")}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+                {status.detected.devspaceAdapter ? t("connectAutoDevSpaceHelp") : t("connectLocalToVpsHelp")}
+              </Text>
+            </View>
+
+            {status.canAutoSetupTunnel ? (
+              <View style={{ gap: 10 }}>
+                <Field
+                  label={t("connectSshHostLabel")}
+                  value={sshHost}
+                  onChangeText={setSshHost}
+                  placeholder={t("connectSshHostPlaceholder")}
+                  colors={colors}
+                />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <Button
+                    label={settingUpTunnel ? t("connectSettingUp") : t("connectAutoButton")}
+                    icon="Zap"
+                    colors={colors}
+                    primary
+                    disabled={settingUpTunnel}
+                    onPress={() => void runAutoSetup()}
+                  />
+                  <Pressable accessibilityRole="button" onPress={() => setShowManualLocal((v) => !v)} style={{ paddingHorizontal: 4, paddingVertical: 6 }}>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+                      {showManualLocal ? t("connectHideManualLocal") : t("connectShowManualLocal")}
+                    </Text>
+                  </Pressable>
+                </View>
+                {tunnelOutcome ? (
+                  <Text selectable style={{ color: tunnelOutcome.ok ? colors.statusSuccess : colors.statusDanger, fontSize: 12, lineHeight: 18 }}>
+                    {tunnelOutcome.text}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {!status.canAutoSetupTunnel || showManualLocal ? (
+              <View style={{ gap: 8, paddingTop: status.canAutoSetupTunnel ? 6 : 0, borderTopWidth: status.canAutoSetupTunnel ? 1 : 0, borderColor: colors.border }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("connectManualLocalHelp")}</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  <Button label={t("connectCopyBundle")} icon="Copy" colors={colors} primary={!status.canAutoSetupTunnel} disabled={copyingBundle} onPress={() => void copyPairingCode()} />
+                  {!status.detected.devspaceAdapter ? (
+                    <Button label={t("connectCopyTunnelCmd")} icon="Terminal" colors={colors} disabled={copyingBundle} onPress={() => void copyTunnelCommand()} />
+                  ) : null}
+                </View>
+                {manualCmd ? (
+                  <View style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
+                    <Text selectable style={{ color: colors.foreground, fontSize: 11, fontFamily: "monospace" }}>{manualCmd}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </Card>
         </>
       )}
+
+      {/* Collapsed Advanced Settings (MCP aliases, custom port) */}
+      {status ? (
+        <View style={{ gap: 8 }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowAdvanced((v) => !v)}
+            style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 4 }}
+          >
+            <Icon name={showAdvanced ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{t("connectAdvancedToggle")}</Text>
+          </Pressable>
+
+          {showAdvanced ? (
+            <Card colors={colors}>
+              {!isVpsSide ? (
+                <Field
+                  label={t("connectRemotePortLabel")}
+                  value={tunnelPort}
+                  onChangeText={setTunnelPort}
+                  placeholder={status.detected.devspaceAdapter ? "7676" : status.platform === "win32" ? "17678" : "17677"}
+                  colors={colors}
+                />
+              ) : null}
+              <View style={{ gap: 2 }}>
+                <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>{t("connectAliasesTitle")}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("connectAliasesHelp")}</Text>
+              </View>
+              <Field
+                label={t("connectAliasesLabel")}
+                value={serversInput}
+                onChangeText={(val) => { setServersInput(val); setServersDirty(true); }}
+                placeholder="mac-fs, local-dc"
+                colors={colors}
+              />
+              <View style={{ flexDirection: "row" }}>
+                <Button
+                  label={savingServers ? t("filesSaving") : t("connectSaveAliases")}
+                  icon="Save"
+                  colors={colors}
+                  compact
+                  disabled={savingServers || !serversDirty}
+                  onPress={() => void saveServerAliases()}
+                />
+              </View>
+            </Card>
+          ) : null}
+        </View>
+      ) : null}
     </ScrollView>
   );
 }
