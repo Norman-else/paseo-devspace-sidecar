@@ -4,10 +4,11 @@ import type { z } from "zod";
 import { CleanupStatusPanel } from "./client/cleanup-status-panel";
 import { HostConnectPanel, HostConnectScreen } from "./client/connect-panel";
 import { CleanupPanel, DiffPanel } from "./client/diff-panel";
-import { HostBindingStore } from "./client/binding-store";
+import { HostBindingStore, workspaceRepoName } from "./client/binding-store";
 import { createChatLinkAnchor } from "./client/chat-link-anchor";
 import { HostFilePanel } from "./client/file-panel";
 import { createTurnFilesRenderer } from "./client/turn-files";
+import { createWorkspaceBranchBadge } from "./client/workspace-branch-badge";
 import { watchChatFileLinks, type InterceptedFileLink } from "./client/web";
 import {
   clearHostRoleState,
@@ -23,7 +24,7 @@ import {
 } from "./client/local-bridge";
 import { bridgeDispatchRpc, bridgeTaskBaselineRpc } from "./shared/bridge-rpc";
 import { connectStatusRpc } from "./shared/connect";
-import { catalogRpc } from "./shared/diff";
+import { catalogRpc, isWorktree } from "./shared/diff";
 import { HOST_FILE_PANEL_ID, hostFileParamsSchema, fileResolveRpc, turnFilesTimelineSchema } from "./shared/files";
 import { messages } from "./client/messages";
 
@@ -120,6 +121,15 @@ export default function contribute(client: PluginClientContext) {
     cleanups.push(client.addChatFooterItem({
       id: "host-chat-anchor",
       Component: ChatLinkAnchor,
+    }));
+  }
+  if (typeof client.addWorkspaceRowBadgeItem === "function") {
+    const WorkspaceBranchBadge = createWorkspaceBranchBadge(bindingStore);
+    cleanups.push(client.addWorkspaceRowBadgeItem({
+      id: "host-branch",
+      title: messages.message("sidebarHostBranchTitle"),
+      icon: "GitBranch",
+      Component: WorkspaceBranchBadge,
     }));
   }
 
@@ -252,7 +262,18 @@ export default function contribute(client: PluginClientContext) {
       ];
       const hasDeskWorkspace = !!context.workspace;
       const hasHostSession = hasDeskWorkspace || context.candidates.length > 0 || context.extraRoots.length > 0;
-      bindingStore.set(agentId, { hasDeskWorkspace, hasHostSession, roots });
+      const branchInfo = context.workspace
+        ? {
+            paseoWorkspaceId: workspaceId,
+            hostWorkspaceId: context.workspace.id,
+            branch: context.workspace.branch,
+            repoName: workspaceRepoName(context.workspace),
+            root: context.workspace.root,
+            worktree: isWorktree(context.workspace),
+            activityAt: agents.get(agentId)?.lastActivityAt ?? context.workspace.lastUsedAt ?? "",
+          }
+        : null;
+      bindingStore.set(agentId, { hasDeskWorkspace, hasHostSession, roots, branchInfo });
       if (!hasDeskWorkspace) { pills.get(agentId)?.remove(); pills.delete(agentId); return; }
       if (!pills.has(agentId)) pills.set(agentId, client.addComposerPill({ id: "host-desk", agentId, workspaceId,
         button: { title: messages.message("openReview"), label: messages.message("codeReview"), icon: "FileDiff", behavior: { kind: "action",
@@ -287,9 +308,10 @@ export default function contribute(client: PluginClientContext) {
       previous.status !== agent.status ||
       previous.lastActivityAt !== agent.lastActivityAt
     );
+    const turnFinished = !!previous && (previous.status === "running" || previous.status === "initializing") && agent.status === "idle";
     const current = bindingStore.get(agent.id);
     const needsCatalog = !current?.catalogSynced || !current.hasHostSession;
-    void register(agent, needsCatalog && activityChanged);
+    void register(agent, (needsCatalog && activityChanged) || turnFinished);
   };
   // Detect this host's role and publish local Mac/Windows bridge into this Paseo window so
   // remote VPS sessions work with zero SSH/tunnel setup whenever Paseo runs on the project computer.
