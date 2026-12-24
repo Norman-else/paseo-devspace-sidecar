@@ -16,7 +16,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore) {
     if (!formatted) return null;
     return (
       <WorkspaceRowBadge
-        icon="GitBranch"
+        icon="Laptop"
         label={formatted.label}
         tone={formatted.tone}
         accessibilityLabel={t("sidebarHostBranchLabel", { branch: formatted.fullLabel })}

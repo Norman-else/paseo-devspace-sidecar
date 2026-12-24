@@ -57,7 +57,7 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
   assert.deepEqual(mainCheckout, {
     label: "master",
     fullLabel: "master",
-    tone: "muted",
+    tone: "success",
   });
 
   const crossRepo = formatHostBranchBadge(

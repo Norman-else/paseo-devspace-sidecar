@@ -35,7 +35,7 @@ export function workspaceRepoName(workspace: { root: string; sourceRoot?: string
 export type FormattedBranchBadge = {
   label: string;
   fullLabel: string;
-  tone: "info" | "muted";
+  tone: "info" | "success";
 };
 
 const MAX_BADGE_CHARS = 28;
@@ -56,7 +56,7 @@ export function formatHostBranchBadge(
   return {
     label,
     fullLabel,
-    tone: info.worktree || !isDefaultBranch ? "info" : "muted",
+    tone: info.worktree || !isDefaultBranch ? "info" : "success",
   };
 }
 
