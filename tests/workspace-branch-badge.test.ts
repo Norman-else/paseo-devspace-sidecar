@@ -74,9 +74,27 @@ test("formatHostBranchBadge shows clean branch for matching project, prefixes cr
     { paseoProjectName: "Navi", paseoProjectRoot: "/home/ubuntu/Workspaces/Navi" },
   );
   assert.deepEqual(crossRepo, {
-    label: "mercaso-connector · fix/auth",
+    label: "fix/auth",
     fullLabel: "mercaso-connector · fix/auth",
     tone: "info",
+  });
+
+  const matchedViaDirectory = formatHostBranchBadge(
+    {
+      paseoWorkspaceId: "wks_2",
+      hostWorkspaceId: "ws_3b",
+      branch: "master",
+      repoName: "engineering-agent-registry",
+      root: "/Users/alice/Infras/engineering-agent-registry",
+      worktree: false,
+      activityAt: "2026-12-24T08:00:00Z",
+    },
+    { paseoProjectName: null, paseoProjectRoot: null, paseoDirectory: "/home/ubuntu/Workspaces/engineering-agent-registry" },
+  );
+  assert.deepEqual(matchedViaDirectory, {
+    label: "master",
+    fullLabel: "master",
+    tone: "success",
   });
 
   const veryLong = formatHostBranchBadge(

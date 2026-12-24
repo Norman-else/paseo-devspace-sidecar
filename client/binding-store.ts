@@ -42,16 +42,23 @@ const MAX_BADGE_CHARS = 28;
 
 export function formatHostBranchBadge(
   info: WorkspaceBranchInfo,
-  options?: { paseoProjectName?: string | null; paseoProjectRoot?: string | null },
+  options?: { paseoProjectName?: string | null; paseoProjectRoot?: string | null; paseoDirectory?: string | null },
 ): FormattedBranchBadge | null {
   const rawBranch = info.branch?.trim() || pathBasename(info.root) || "";
   if (!rawBranch) return null;
   const repo = info.repoName?.trim() || null;
   const projectName = options?.paseoProjectName?.trim().toLowerCase() ?? "";
   const projectDir = pathBasename(options?.paseoProjectRoot)?.toLowerCase() ?? "";
-  const sameRepo = !repo || repo.toLowerCase() === projectName || (Boolean(projectDir) && repo.toLowerCase() === projectDir);
+  const workspaceDir = pathBasename(options?.paseoDirectory)?.toLowerCase() ?? "";
+  const repoLower = repo?.toLowerCase() ?? "";
+  const sameRepo =
+    !repoLower ||
+    repoLower === projectName ||
+    (Boolean(projectDir) && repoLower === projectDir) ||
+    (Boolean(workspaceDir) && repoLower === workspaceDir);
+  // Keep the narrow sidebar badge focused on the branch name so long repo names never push the branch off-screen.
+  const label = rawBranch.length > MAX_BADGE_CHARS ? `${rawBranch.slice(0, MAX_BADGE_CHARS - 1)}…` : rawBranch;
   const fullLabel = sameRepo ? rawBranch : `${repo} · ${rawBranch}`;
-  const label = fullLabel.length > MAX_BADGE_CHARS ? `${fullLabel.slice(0, MAX_BADGE_CHARS - 1)}…` : fullLabel;
   const isDefaultBranch = /^(?:main|master)$/i.test(rawBranch);
   return {
     label,

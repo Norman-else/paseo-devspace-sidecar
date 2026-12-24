@@ -14,6 +14,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
       ? formatHostBranchBadge(info, {
           paseoProjectName: workspace?.projectDisplayName,
           paseoProjectRoot: workspace?.projectRootPath,
+          paseoDirectory: workspace?.directory,
         })
       : null;
 
