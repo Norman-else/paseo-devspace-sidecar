@@ -272,6 +272,7 @@ export default function contribute(client: PluginClientContext) {
             branch: w.branch,
             repoName: workspaceRepoName(w),
             root: w.root,
+            sourceRoot: w.sourceRoot,
             worktree: isWorktree(w),
             lastUsedAt: w.lastUsedAt,
           })),

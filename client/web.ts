@@ -405,15 +405,16 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
       const branchColor = item.tone === "info" ? entry.colors.accent : entry.colors.statusSuccess;
       const row1 = doc.createElement("div");
-      Object.assign(row1.style, { display: "flex", alignItems: "center", gap: "7px", minWidth: "0" });
-      row1.appendChild(makeSvgIcon(doc, "laptop", branchColor));
+      Object.assign(row1.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
+      const laptopIcon = makeSvgIcon(doc, "laptop", branchColor);
+      laptopIcon.style.marginTop = "2px";
+      row1.appendChild(laptopIcon);
       const branchText = doc.createElement("span");
       Object.assign(branchText.style, {
         color: branchColor,
         fontWeight: "600",
-        overflow: "hidden",
-        textOverflow: "ellipsis",
-        whiteSpace: "nowrap",
+        wordBreak: "break-word",
+        whiteSpace: "normal",
         flex: "1",
       });
       branchText.textContent = item.branchLabel;

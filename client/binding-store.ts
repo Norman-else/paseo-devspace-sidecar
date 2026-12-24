@@ -5,6 +5,7 @@ export type HostRepoBranch = {
   branch: string | null;
   repoName: string | null;
   root: string;
+  sourceRoot?: string | null;
   worktree: boolean;
   lastUsedAt?: string;
 };
@@ -49,14 +50,31 @@ export function normalizeRepoRootKey(root: string): string {
 
 export function dedupeHostRepos(repos: readonly HostRepoBranch[]): HostRepoBranch[] {
   const seen = new Set<string>();
-  const out: HostRepoBranch[] = [];
+  const unique: HostRepoBranch[] = [];
   for (const repo of repos) {
     const key = normalizeRepoRootKey(repo.root);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push(repo);
+    unique.push(repo);
   }
-  return out;
+  // Once a session has moved into a linked worktree for a repo, drop the historical main checkout
+  // of that same repo so it neither clutters the hover card nor inflates the +N repo count.
+  const worktreeSourceRoots = new Set<string>();
+  const worktreeRepoNames = new Set<string>();
+  for (const repo of unique) {
+    if (!repo.worktree) continue;
+    if (repo.sourceRoot) worktreeSourceRoots.add(normalizeRepoRootKey(repo.sourceRoot));
+    if (repo.repoName) worktreeRepoNames.add(repo.repoName.trim().toLowerCase());
+  }
+  return unique.filter((repo) => {
+    if (repo.worktree) return true;
+    const rootKey = normalizeRepoRootKey(repo.root);
+    if (worktreeSourceRoots.has(rootKey)) return false;
+    if (worktreeSourceRoots.size === 0 && repo.repoName && worktreeRepoNames.has(repo.repoName.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export type ProjectMatchOptions = {
@@ -220,6 +238,7 @@ function sameRepos(a: readonly HostRepoBranch[] | undefined, b: readonly HostRep
       left.branch !== right.branch ||
       left.repoName !== right.repoName ||
       left.root !== right.root ||
+      (left.sourceRoot ?? null) !== (right.sourceRoot ?? null) ||
       left.worktree !== right.worktree
     ) {
       return false;

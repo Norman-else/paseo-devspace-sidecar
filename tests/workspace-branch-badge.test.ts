@@ -131,21 +131,21 @@ test("formatHostBranchBadge shows clean branch for matching project, preserves b
   assert.equal(detached?.tone, "info");
 });
 
-test("Rule 1 prioritizes the sidebar project repo, then worktrees, then recency, dedupes roots, and formats +N with full hover list", () => {
+test("Rule 1 prioritizes the sidebar project repo, supersedes main checkout when worktree exists, dedupes roots, and formats +N with full hover list", () => {
   const ordered = orderHostReposForProject(
     [
-      { hostWorkspaceId: "ws_conn_wt", branch: "fix/connector", repoName: "mercaso-connector", root: "/Users/alice/.devspace/worktrees/mc-1", worktree: true },
-      { hostWorkspaceId: "ws_ps", branch: "main", repoName: "premier-store-os", root: "/Users/alice/Infras/premier-store-os", worktree: false },
-      { hostWorkspaceId: "ws_navi_main", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi", worktree: false },
-      // Duplicate root with a different DevSpace ID must not be double counted.
-      { hostWorkspaceId: "ws_navi_main_old", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi/", worktree: false },
-      { hostWorkspaceId: "ws_navi_wt", branch: "feat/navi-worktree", repoName: "Navi", root: "/Users/alice/.devspace/worktrees/Navi-1", worktree: true },
+      { hostWorkspaceId: "ws_conn_wt", branch: "fix/connector", repoName: "mercaso-connector", root: "/Users/alice/.devspace/worktrees/mc-1", sourceRoot: "/Users/alice/Infras/mercaso-connector", worktree: true },
+      { hostWorkspaceId: "ws_ps", branch: "main", repoName: "premier-store-os", root: "/Users/alice/Infras/premier-store-os", sourceRoot: null, worktree: false },
+      // Historical main checkout of Navi must be superseded once Navi has an active worktree.
+      { hostWorkspaceId: "ws_navi_main", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi", sourceRoot: null, worktree: false },
+      { hostWorkspaceId: "ws_navi_main_old", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi/", sourceRoot: null, worktree: false },
+      { hostWorkspaceId: "ws_navi_wt", branch: "feat/navi-worktree", repoName: "Navi", root: "/Users/alice/.devspace/worktrees/Navi-1", sourceRoot: "/Users/alice/Infras/Navi", worktree: true },
     ],
     { paseoProjectName: "Navi" },
   );
   assert.deepEqual(
     ordered.map((r) => r.hostWorkspaceId),
-    ["ws_navi_wt", "ws_navi_main", "ws_conn_wt", "ws_ps"],
+    ["ws_navi_wt", "ws_conn_wt", "ws_ps"],
   );
 
   const badge = formatHostBranchBadge(
@@ -161,18 +161,39 @@ test("Rule 1 prioritizes the sidebar project repo, then worktrees, then recency,
     },
     { paseoProjectName: "Navi" },
   );
-  assert.equal(badge?.label, "feat/navi-worktree +3");
-  assert.equal(badge?.extraCount, 3);
+  assert.equal(badge?.label, "feat/navi-worktree +2");
+  assert.equal(badge?.extraCount, 2);
   assert.equal(badge?.tone, "info");
   assert.deepEqual(
     badge?.items.map((item) => item.branchLabel),
     [
       "Navi · feat/navi-worktree",
-      "Navi · master",
       "mercaso-connector · fix/connector",
       "premier-store-os · main",
     ],
   );
+
+  // Single repo moving from main checkout to its own worktree shows only the worktree with no +1.
+  const singleRepoMovedToWorktree = formatHostBranchBadge(
+    {
+      paseoWorkspaceId: "wks_single",
+      hostWorkspaceId: "ws_navi_wt",
+      branch: "feat/chat-skills-in-effect",
+      repoName: "Navi",
+      root: "/Users/alice/.devspace/worktrees/Navi-a9c58517",
+      worktree: true,
+      activityAt: "2026-12-24T10:00:00Z",
+      repos: [
+        { hostWorkspaceId: "ws_navi_wt", branch: "feat/chat-skills-in-effect", repoName: "Navi", root: "/Users/alice/.devspace/worktrees/Navi-a9c58517", sourceRoot: "/Users/alice/Infras/Navi", worktree: true },
+        { hostWorkspaceId: "ws_navi_main", branch: "master", repoName: "Navi", root: "/Users/alice/Infras/Navi", sourceRoot: null, worktree: false },
+      ],
+    },
+    { paseoProjectName: "Navi" },
+  );
+  assert.equal(singleRepoMovedToWorktree?.extraCount, 0);
+  assert.equal(singleRepoMovedToWorktree?.label, "feat/chat-skills-in-effect");
+  assert.equal(singleRepoMovedToWorktree?.items.length, 1);
+  assert.equal(singleRepoMovedToWorktree?.items[0].branchLabel, "feat/chat-skills-in-effect");
 });
 
 test("HostBindingStore.getWorkspaceBranch merges repos across agents, prefers worktree over checkout, and keeps stable references", () => {
@@ -200,7 +221,7 @@ test("HostBindingStore.getWorkspaceBranch merges repos across agents, prefers wo
   assert.equal(firstRef?.branch, "master");
   assert.equal(store.getWorkspaceBranch("wks_a"), firstRef);
 
-  // Adding an older worktree still beats a newer main checkout and merges both repos.
+  // Adding a worktree of the same repo supersedes its historical main checkout.
   store.set("agent_wt1", {
     hasDeskWorkspace: true,
     hasHostSession: true,
@@ -216,6 +237,23 @@ test("HostBindingStore.getWorkspaceBranch merges repos across agents, prefers wo
     },
   });
   assert.equal(store.getWorkspaceBranch("wks_a")?.branch, "feat/old-wt");
+  assert.equal(store.getWorkspaceBranch("wks_a")?.repos?.length, 1);
+
+  // Adding a different repo keeps both entries.
+  store.set("agent_other_repo", {
+    hasDeskWorkspace: true,
+    hasHostSession: true,
+    roots: ["/Users/alice/PersonalRepos/mercaso-connector"],
+    branchInfo: {
+      paseoWorkspaceId: "wks_a",
+      hostWorkspaceId: "ws_mc",
+      branch: "master",
+      repoName: "mercaso-connector",
+      root: "/Users/alice/PersonalRepos/mercaso-connector",
+      worktree: false,
+      activityAt: "2026-12-24T08:00:00Z",
+    },
+  });
   assert.equal(store.getWorkspaceBranch("wks_a")?.repos?.length, 2);
 
   // Newer worktree beats older worktree.
