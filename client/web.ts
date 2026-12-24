@@ -210,6 +210,8 @@ type DomElementLike = {
   remove(): void;
   addEventListener?(type: string, listener: (event?: unknown) => void): void;
   closest?(selector: string): DomElementLike | null;
+  querySelector?(selector: string): DomElementLike | null;
+  getAttribute?(name: string): string | null;
   getBoundingClientRect(): DomRectLike;
 };
 type DomMutationRecord = { target: DomElementLike | null; addedNodes: ArrayLike<DomElementLike>; removedNodes: ArrayLike<DomElementLike> };
@@ -246,16 +248,26 @@ type DomObserverCtor = new (cb: (mutations: DomMutationRecord[]) => void) => {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function makeSvgIcon(doc: DomDocumentLike, kind: "laptop" | "folder" | "copy" | "check", color: string): DomElementLike {
+function makeSvgIcon(
+  doc: DomDocumentLike,
+  kind: "laptop" | "folder" | "copy" | "check",
+  color: string,
+  size = 12,
+  strokeWidth = "1.75",
+): DomElementLike {
   const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("width", "13");
-  svg.setAttribute("height", "13");
+  const px = String(Math.round(size));
+  svg.setAttribute("width", px);
+  svg.setAttribute("height", px);
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", color);
-  svg.setAttribute("stroke-width", "1.65");
+  svg.setAttribute("stroke-width", strokeWidth);
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
+  svg.style.display = "block";
+  svg.style.width = `${px}px`;
+  svg.style.height = `${px}px`;
   svg.style.flexShrink = "0";
   if (kind === "copy") {
     const rect = doc.createElementNS(SVG_NS, "rect");
@@ -506,6 +518,12 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     const inheritedTextColor = textStyle?.color || entry.colors.foregroundMuted;
     const inheritedGap = rowStyle?.gap && rowStyle.gap !== "normal" ? rowStyle.gap : "6px";
     const rowSpacing = parentStyle?.rowGap && parentStyle.rowGap !== "normal" ? parentStyle.rowGap : "4px";
+    const nativeSvg = sampleRow.querySelector?.("svg") ?? null;
+    const measuredSvg = nativeSvg?.getBoundingClientRect().width ?? 0;
+    const nativeIconSize = measuredSvg >= 9 && measuredSvg <= 18 ? Math.round(measuredSvg) : 12;
+    const nativeStrokeWidth = nativeSvg?.getAttribute?.("stroke-width") || "1.75";
+    const lineHeightPx = Number.parseFloat(inheritedLineHeight) || Number.parseFloat(inheritedFontSize) * 1.35 || 15;
+    const iconMarginTop = `${Math.max(1, Math.round((lineHeightPx - nativeIconSize) / 2))}px`;
 
     if (extEl && extEl.parentElement !== mountParent) {
       extEl.remove();
@@ -573,7 +591,9 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
-          marginTop: "2px",
+          width: `${nativeIconSize}px`,
+          height: `${nativeIconSize}px`,
+          marginTop: iconMarginTop,
           flexShrink: "0",
           cursor: "pointer",
         });
@@ -585,7 +605,8 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
         const updateIcon = () => {
           const kind = copied ? "check" : hovered ? "copy" : baseIcon;
           const color = copied ? entry.colors.statusSuccess : hovered ? entry.colors.foreground : mutedColor;
-          iconSlot.replaceChildren(makeSvgIcon(doc, kind, color));
+          const iconPx = kind === "copy" ? Math.max(10, nativeIconSize - 1) : nativeIconSize;
+          iconSlot.replaceChildren(makeSvgIcon(doc, kind, color, iconPx, nativeStrokeWidth));
         };
         updateIcon();
 
