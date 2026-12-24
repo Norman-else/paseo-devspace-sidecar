@@ -248,12 +248,12 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 function makeSvgIcon(doc: DomDocumentLike, kind: "laptop" | "folder" | "copy" | "check", color: string): DomElementLike {
   const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", color);
-  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-width", "1.65");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.style.flexShrink = "0";
@@ -465,15 +465,19 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
 
     const refRow = hiddenRows[0]?.el ?? null;
     const mountParent = refRow?.parentElement && refRow.parentElement !== doc.body ? refRow.parentElement : tooltip;
-    // Read computed typography/spacing from a visible sibling row (e.g. `US VPS Claude`) so `display: none` never zeroes styles.
-    let visibleSibling: DomElementLike | null = null;
+    // Sample typography/color from the native host metadata row (`US VPS Claude`) — never the larger white title row!
+    let hostRow: DomElementLike | null = null;
+    const expectedHost = entry.hostLabel.trim();
     if (mountParent.children) {
       for (let i = 0; i < mountParent.children.length; i++) {
         const child = mountParent.children[i];
         if (!child || child.nodeType !== 1 || child.closest?.("[data-host-desk-hover-card]")) continue;
         if (child.style.display === "none") continue;
-        visibleSibling = child;
-        break;
+        const text = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (expectedHost && text === expectedHost) {
+          hostRow = child;
+          break;
+        }
       }
     }
     const findTextLeaf = (root: DomElementLike | null, depth = 0): DomElementLike | null => {
@@ -483,15 +487,13 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
       for (let i = 0; i < children.length; i++) {
         const child = children[i];
         if (!child || child.nodeType !== 1) continue;
-        // Skip SVG icons (their children are paths, not visible text).
         if ((child.textContent ?? "").trim()) {
           return findTextLeaf(child, depth + 1);
         }
       }
       return root;
     };
-
-    const sampleRow = visibleSibling ?? refRow ?? mountParent;
+    const sampleRow = hostRow ?? refRow ?? mountParent;
     const sampleText = findTextLeaf(sampleRow) ?? sampleRow;
     const rowStyle = win.getComputedStyle?.(sampleRow);
     const textStyle = win.getComputedStyle?.(sampleText);
