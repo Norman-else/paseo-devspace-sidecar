@@ -9,7 +9,7 @@ import { createChatLinkAnchor } from "./client/chat-link-anchor";
 import { HostFilePanel } from "./client/file-panel";
 import { createTurnFilesRenderer } from "./client/turn-files";
 import { createWorkspaceBranchBadge } from "./client/workspace-branch-badge";
-import { watchChatFileLinks, type InterceptedFileLink } from "./client/web";
+import { createWorkspaceHoverTooltipController, watchChatFileLinks, type InterceptedFileLink } from "./client/web";
 import {
   clearHostRoleState,
   registerLocalBridge,
@@ -124,7 +124,9 @@ export default function contribute(client: PluginClientContext) {
     }));
   }
   if (typeof client.addWorkspaceRowBadgeItem === "function") {
-    const WorkspaceBranchBadge = createWorkspaceBranchBadge(bindingStore);
+    const hoverController = createWorkspaceHoverTooltipController(instId);
+    cleanups.push(() => hoverController.dispose());
+    const WorkspaceBranchBadge = createWorkspaceBranchBadge(bindingStore, hoverController);
     cleanups.push(client.addWorkspaceRowBadgeItem({
       id: "host-branch",
       title: messages.message("sidebarHostBranchTitle"),

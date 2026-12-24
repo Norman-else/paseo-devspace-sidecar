@@ -1,8 +1,10 @@
 import { Platform, type ViewStyle } from "react-native";
 import { codeAppearance, type CodeAppearance } from "../shared/appearance";
+import { matchWorkspaceHoverEntry, type WorkspaceHoverEntry } from "./hover-tooltip-match";
 import { findInterceptableLink, type HostLinkScope, type InterceptedFileLink } from "./link-match";
 
 export { findInterceptableLink, type HostLinkScope, type InterceptedFileLink };
+export { shortenHomePath, type WorkspaceHoverEntry } from "./hover-tooltip-match";
 
 // Paseo 0.15.x exposes only colors through PluginTheme. Keep its read-only web
 // appearance-storage adapter isolated here until the public SDK exposes typography.
@@ -192,4 +194,337 @@ export function watchChatFileLinks(
   };
   window.addEventListener("click", handleClick, true);
   return () => window.removeEventListener("click", handleClick, true);
+}
+
+type DomRectLike = { left: number; top: number; bottom: number; width: number; height: number };
+type DomElementLike = {
+  nodeType: number;
+  isConnected?: boolean;
+  textContent: string | null;
+  children?: ArrayLike<DomElementLike>;
+  style: Record<string, string>;
+  setAttribute(name: string, value: string): void;
+  appendChild(child: unknown): void;
+  replaceChildren(...nodes: unknown[]): void;
+  remove(): void;
+  closest?(selector: string): DomElementLike | null;
+  getBoundingClientRect(): DomRectLike;
+};
+type DomMutationRecord = { target: DomElementLike | null; addedNodes: ArrayLike<DomElementLike>; removedNodes: ArrayLike<DomElementLike> };
+type DomDocumentLike = {
+  body: DomElementLike | null;
+  createElement(tag: string): DomElementLike;
+  createElementNS(ns: string, tag: string): DomElementLike;
+};
+type DomWindowLike = {
+  innerHeight?: number;
+  getComputedStyle?(el: DomElementLike): { position?: string; visibility?: string; opacity?: string; display?: string };
+  requestAnimationFrame?(cb: () => void): number;
+  cancelAnimationFrame?(id: number): void;
+  addEventListener(type: string, listener: () => void, capture?: boolean): void;
+  removeEventListener(type: string, listener: () => void, capture?: boolean): void;
+};
+type DomObserverCtor = new (cb: (mutations: DomMutationRecord[]) => void) => {
+  observe(target: DomElementLike, opts: { childList?: boolean; subtree?: boolean; attributes?: boolean; attributeFilter?: string[] }): void;
+  disconnect(): void;
+};
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function makeSvgIcon(doc: DomDocumentLike, kind: "laptop" | "folder", color: string): DomElementLike {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", color);
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.style.flexShrink = "0";
+  const paths =
+    kind === "laptop"
+      ? [
+          "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16",
+        ]
+      : [
+          "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        ];
+  for (const d of paths) {
+    const p = doc.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function isFloatingTooltipRect(win: DomWindowLike, el: DomElementLike): DomRectLike | null {
+  if (!el.isConnected) return null;
+  const style = win.getComputedStyle?.(el);
+  if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 140 || rect.width > 460 || rect.height < 40 || rect.height > 300 || rect.left < 100) return null;
+  return rect;
+}
+
+function findTightestTooltipCandidate(
+  win: DomWindowLike,
+  root: DomElementLike,
+  entries: Iterable<WorkspaceHoverEntry>,
+): { el: DomElementLike; entry: WorkspaceHoverEntry; rect: DomRectLike } | null {
+  if (root.nodeType !== 1) return null;
+  if (root.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) return null;
+  const rootEntry = matchWorkspaceHoverEntry(root.textContent ?? "", entries);
+  if (!rootEntry) return null;
+
+  let current = root;
+  let currentEntry = rootEntry;
+  for (let depth = 0; depth < 8; depth++) {
+    const children = current.children;
+    if (!children || !children.length) break;
+    let narrower: { el: DomElementLike; entry: WorkspaceHoverEntry } | null = null;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child || child.nodeType !== 1) continue;
+      const m = matchWorkspaceHoverEntry(child.textContent ?? "", entries);
+      if (m) {
+        narrower = { el: child, entry: m };
+        break;
+      }
+    }
+    if (!narrower) break;
+    current = narrower.el;
+    currentEntry = narrower.entry;
+  }
+
+  // Ensure this element (or a close wrapper) is actually a floating popover/tooltip overlay, not the sidebar row itself.
+  let positioned = false;
+  let probe: DomElementLike | null = current;
+  for (let up = 0; up < 5 && probe; up++) {
+    const pos = win.getComputedStyle?.(probe)?.position;
+    if (pos === "fixed" || pos === "absolute") {
+      positioned = true;
+      break;
+    }
+    probe = (probe as unknown as { parentElement?: DomElementLike | null }).parentElement ?? null;
+  }
+  if (!positioned) return null;
+  const rect = isFloatingTooltipRect(win, current);
+  if (!rect) return null;
+  return { el: current, entry: currentEntry, rect };
+}
+
+export type WorkspaceHoverController = {
+  set(entry: WorkspaceHoverEntry): void;
+  delete(workspaceId: string): void;
+  dispose(): void;
+};
+
+/**
+ * Non-invasively docks a matching host-branch card beneath Paseo's sidebar hover tooltip on desktop/web,
+ * without mutating any React-owned nodes inside Paseo's tooltip.
+ */
+export function createWorkspaceHoverTooltipController(instId: string): WorkspaceHoverController {
+  const entries = new Map<string, WorkspaceHoverEntry>();
+  if (Platform.OS !== "web" || typeof window === "undefined" || typeof document === "undefined") {
+    return { set() {}, delete() {}, dispose() {} };
+  }
+  const win = window as unknown as DomWindowLike;
+  const doc = document as unknown as DomDocumentLike;
+  const Observer = (globalThis as unknown as { MutationObserver?: DomObserverCtor }).MutationObserver;
+  if (!doc.body || !Observer) {
+    return { set() {}, delete() {}, dispose() {} };
+  }
+
+  let card: DomElementLike | null = null;
+  let activeTooltip: DomElementLike | null = null;
+  let activeWorkspaceId: string | null = null;
+  let rafId: number | null = null;
+  const pendingCandidates = new Set<DomElementLike>();
+
+  const hideCard = () => {
+    activeTooltip = null;
+    activeWorkspaceId = null;
+    if (card) card.style.display = "none";
+  };
+
+  const ensureCard = (): DomElementLike => {
+    if (card && card.isConnected) return card;
+    const el = doc.createElement("div");
+    el.setAttribute("data-host-desk-hover-card", instId);
+    Object.assign(el.style, {
+      position: "fixed",
+      pointerEvents: "none",
+      zIndex: "2147483647",
+      display: "none",
+      borderRadius: "10px",
+      padding: "8px 12px",
+      boxSizing: "border-box",
+      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.32)",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      fontSize: "12px",
+      lineHeight: "17px",
+    });
+    doc.body?.appendChild(el);
+    card = el;
+    return el;
+  };
+
+  const renderCard = (entry: WorkspaceHoverEntry, rect: DomRectLike) => {
+    const el = ensureCard();
+    const branchColor = entry.tone === "info" ? entry.colors.accent : entry.colors.statusSuccess;
+    Object.assign(el.style, {
+      display: "flex",
+      flexDirection: "column",
+      gap: "5px",
+      left: `${Math.round(rect.left)}px`,
+      width: `${Math.round(rect.width)}px`,
+      backgroundColor: entry.colors.surface1,
+      border: `1px solid ${entry.colors.border}`,
+      color: entry.colors.foreground,
+    });
+
+    const row1 = doc.createElement("div");
+    Object.assign(row1.style, { display: "flex", alignItems: "center", gap: "7px", minWidth: "0" });
+    row1.appendChild(makeSvgIcon(doc, "laptop", branchColor));
+    const branchText = doc.createElement("span");
+    Object.assign(branchText.style, {
+      color: branchColor,
+      fontWeight: "600",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+      flex: "1",
+    });
+    branchText.textContent = entry.branch;
+    row1.appendChild(branchText);
+    if (entry.worktree) {
+      const tag = doc.createElement("span");
+      Object.assign(tag.style, {
+        fontSize: "10px",
+        padding: "1px 6px",
+        borderRadius: "999px",
+        border: `1px solid ${entry.colors.border}`,
+        color: entry.colors.foregroundMuted,
+        flexShrink: "0",
+      });
+      tag.textContent = "worktree";
+      row1.appendChild(tag);
+    }
+
+    const row2 = doc.createElement("div");
+    Object.assign(row2.style, { display: "flex", alignItems: "flex-start", gap: "7px", minWidth: "0" });
+    const folderIcon = makeSvgIcon(doc, "folder", entry.colors.foregroundMuted);
+    folderIcon.style.marginTop = "2px";
+    row2.appendChild(folderIcon);
+    const pathText = doc.createElement("span");
+    Object.assign(pathText.style, {
+      color: entry.colors.foregroundMuted,
+      fontSize: "11px",
+      lineHeight: "15px",
+      wordBreak: "break-all",
+      flex: "1",
+    });
+    pathText.textContent = entry.macPath;
+    row2.appendChild(pathText);
+
+    el.replaceChildren(row1, row2);
+
+    const cardHeight = el.getBoundingClientRect().height || 54;
+    const viewportH = win.innerHeight ?? 900;
+    const placeBelow = rect.bottom + 6 + cardHeight <= viewportH - 8;
+    el.style.top = `${Math.round(placeBelow ? rect.bottom + 6 : Math.max(8, rect.top - cardHeight - 6))}px`;
+  };
+
+  const evaluate = () => {
+    rafId = null;
+    if (!entries.size) {
+      pendingCandidates.clear();
+      hideCard();
+      return;
+    }
+
+    if (activeTooltip) {
+      const rect = isFloatingTooltipRect(win, activeTooltip);
+      const matched = rect ? matchWorkspaceHoverEntry(activeTooltip.textContent ?? "", entries.values()) : null;
+      if (!rect || !matched) {
+        hideCard();
+      } else {
+        activeWorkspaceId = matched.workspaceId;
+        renderCard(matched, rect);
+      }
+    }
+
+    const toCheck = [...pendingCandidates];
+    pendingCandidates.clear();
+    for (const node of toCheck) {
+      const hit = findTightestTooltipCandidate(win, node, entries.values());
+      if (hit) {
+        activeTooltip = hit.el;
+        activeWorkspaceId = hit.entry.workspaceId;
+        renderCard(hit.entry, hit.rect);
+        return;
+      }
+    }
+  };
+
+  const schedule = () => {
+    if (rafId !== null) return;
+    if (win.requestAnimationFrame) {
+      rafId = win.requestAnimationFrame(evaluate);
+    } else {
+      evaluate();
+    }
+  };
+
+  const observer = new Observer((mutations) => {
+    if (!entries.size) return;
+    let relevant = false;
+    for (const m of mutations) {
+      if (m.target && m.target.closest?.("[data-host-desk-hover-card]")) continue;
+      if (activeTooltip && (!activeTooltip.isConnected || m.removedNodes.length > 0)) relevant = true;
+      for (let i = 0; i < m.addedNodes.length; i++) {
+        const added = m.addedNodes[i];
+        if (added && added.nodeType === 1 && !added.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) {
+          pendingCandidates.add(added);
+          relevant = true;
+        }
+      }
+      if (m.target && m.target.nodeType === 1 && !m.target.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) {
+        pendingCandidates.add(m.target);
+        relevant = true;
+      }
+    }
+    if (relevant) schedule();
+  });
+
+  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
+  const dismiss = () => { if (activeTooltip) schedule(); };
+  win.addEventListener("pointerdown", hideCard, true);
+  win.addEventListener("keydown", hideCard, true);
+  win.addEventListener("blur", hideCard, false);
+  win.addEventListener("scroll", dismiss, true);
+
+  return {
+    set(entry) {
+      entries.set(entry.workspaceId, entry);
+      if (activeWorkspaceId === entry.workspaceId && activeTooltip) schedule();
+    },
+    delete(workspaceId) {
+      entries.delete(workspaceId);
+      if (activeWorkspaceId === workspaceId) hideCard();
+    },
+    dispose() {
+      if (rafId !== null) win.cancelAnimationFrame?.(rafId);
+      observer.disconnect();
+      win.removeEventListener("pointerdown", hideCard, true);
+      win.removeEventListener("keydown", hideCard, true);
+      win.removeEventListener("blur", hideCard, false);
+      win.removeEventListener("scroll", dismiss, true);
+      card?.remove();
+      card = null;
+      entries.clear();
+      pendingCandidates.clear();
+    },
+  };
 }

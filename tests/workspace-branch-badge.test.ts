@@ -5,6 +5,7 @@ import {
   formatHostBranchBadge,
   workspaceRepoName,
 } from "../client/binding-store";
+import { matchWorkspaceHoverEntry, shortenHomePath, type WorkspaceHoverEntry } from "../client/hover-tooltip-match";
 
 test("workspaceRepoName resolves the main repository name from sourceRoot for worktrees", () => {
   assert.equal(
@@ -196,4 +197,55 @@ test("HostBindingStore.getWorkspaceBranch prefers worktree over checkout, picks 
   assert.equal(store.getWorkspaceBranch("wks_a")?.branch, "feat/old-wt");
   store.clear();
   assert.equal(store.getWorkspaceBranch("wks_a"), null);
+});
+
+test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by title, host, and shortened directory", () => {
+  assert.equal(shortenHomePath("/Users/normanzuo/.devspace/worktrees/Navi-3e48aae1"), "~/.devspace/worktrees/Navi-3e48aae1");
+  assert.equal(shortenHomePath("/home/ubuntu/Workspaces/Navi"), "~/Workspaces/Navi");
+  assert.equal(shortenHomePath("C:\\Users\\alice\\repos\\Navi"), "~\\repos\\Navi");
+
+  const colors = {
+    surface1: "#1c1c1e",
+    border: "#2c2c2e",
+    foreground: "#ffffff",
+    foregroundMuted: "#8e8e93",
+    accent: "#58a6ff",
+    statusSuccess: "#3fb950",
+  };
+  const entries: WorkspaceHoverEntry[] = [
+    {
+      workspaceId: "wks_1",
+      title: "Compare MCP calls via Mac Codex and agy",
+      name: "Navi",
+      shortDir: "~/Workspaces/Navi",
+      hostLabel: "US VPS Claude",
+      branch: "master",
+      macPath: "~/PersonalRepos/Navi",
+      worktree: false,
+      tone: "success",
+      colors,
+    },
+    {
+      workspaceId: "wks_2",
+      title: "Update three repos to master, analyze",
+      name: "Navi",
+      shortDir: "~/Workspaces/Navi",
+      hostLabel: "US VPS Claude",
+      branch: "feat/chat-reply-feedback",
+      macPath: "~/.devspace/worktrees/Navi-3e48aae1",
+      worktree: true,
+      tone: "info",
+      colors,
+    },
+  ];
+
+  const tooltipText = "Compare MCP calls via Mac Codex and agy\nUS VPS Claude\nmain\n~/Workspaces/Navi";
+  assert.equal(matchWorkspaceHoverEntry(tooltipText, entries)?.workspaceId, "wks_1");
+
+  const secondTooltip = "Update three repos to master, analyze\nUS VPS Claude\nmain\n~/Workspaces/Navi";
+  assert.equal(matchWorkspaceHoverEntry(secondTooltip, entries)?.workspaceId, "wks_2");
+
+  // Unrelated host or tooltip without matching directory never matches.
+  assert.equal(matchWorkspaceHoverEntry("Compare MCP calls via Mac Codex and agy\nOther Host\n~/Workspaces/Navi", entries), null);
+  assert.equal(matchWorkspaceHoverEntry("Some unrelated tooltip", entries), null);
 });
