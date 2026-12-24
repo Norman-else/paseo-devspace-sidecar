@@ -227,6 +227,8 @@ type DomWindowLike = {
     display?: string;
     fontFamily?: string;
     fontSize?: string;
+    fontWeight?: string;
+    letterSpacing?: string;
     lineHeight?: string;
     color?: string;
     gap?: string;
@@ -474,14 +476,34 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
         break;
       }
     }
-    const sampleEl = visibleSibling ?? refRow ?? mountParent;
-    const refStyle = win.getComputedStyle?.(sampleEl);
+    const findTextLeaf = (root: DomElementLike | null, depth = 0): DomElementLike | null => {
+      if (!root || depth > 6) return root;
+      const children = root.children;
+      if (!children || children.length === 0) return root;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child || child.nodeType !== 1) continue;
+        // Skip SVG icons (their children are paths, not visible text).
+        if ((child.textContent ?? "").trim()) {
+          return findTextLeaf(child, depth + 1);
+        }
+      }
+      return root;
+    };
+
+    const sampleRow = visibleSibling ?? refRow ?? mountParent;
+    const sampleText = findTextLeaf(sampleRow) ?? sampleRow;
+    const rowStyle = win.getComputedStyle?.(sampleRow);
+    const textStyle = win.getComputedStyle?.(sampleText);
     const parentStyle = win.getComputedStyle?.(mountParent);
-    const inheritedFontFamily = refStyle?.fontFamily || parentStyle?.fontFamily || "inherit";
-    const inheritedFontSize = refStyle?.fontSize && refStyle.fontSize !== "0px" ? refStyle.fontSize : "12px";
-    const inheritedLineHeight = refStyle?.lineHeight && refStyle.lineHeight !== "normal" ? refStyle.lineHeight : "16px";
-    const inheritedGap = refStyle?.gap && refStyle.gap !== "normal" ? refStyle.gap : "6px";
-    const rowSpacing = parentStyle?.rowGap && parentStyle.rowGap !== "normal" ? parentStyle.rowGap : "5px";
+    const inheritedFontFamily = textStyle?.fontFamily || rowStyle?.fontFamily || parentStyle?.fontFamily || "inherit";
+    const inheritedFontSize = textStyle?.fontSize && textStyle.fontSize !== "0px" ? textStyle.fontSize : "11px";
+    const inheritedFontWeight = textStyle?.fontWeight || "400";
+    const inheritedLetterSpacing = textStyle?.letterSpacing || "normal";
+    const inheritedLineHeight = textStyle?.lineHeight && textStyle.lineHeight !== "normal" ? textStyle.lineHeight : "15px";
+    const inheritedTextColor = textStyle?.color || entry.colors.foregroundMuted;
+    const inheritedGap = rowStyle?.gap && rowStyle.gap !== "normal" ? rowStyle.gap : "6px";
+    const rowSpacing = parentStyle?.rowGap && parentStyle.rowGap !== "normal" ? parentStyle.rowGap : "4px";
 
     if (extEl && extEl.parentElement !== mountParent) {
       extEl.remove();
@@ -528,7 +550,7 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
           : {}),
       });
 
-      const mutedColor = entry.colors.foregroundMuted;
+      const mutedColor = inheritedTextColor;
       const makeCopyableRow = (
         baseIcon: "laptop" | "folder",
         textValue: string,
@@ -590,9 +612,10 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
         const textEl = doc.createElement("span");
         Object.assign(textEl.style, {
           color: mutedColor,
-          fontWeight: "400",
+          fontWeight: inheritedFontWeight,
           fontFamily: inheritedFontFamily,
           fontSize: inheritedFontSize,
+          letterSpacing: inheritedLetterSpacing,
           lineHeight: inheritedLineHeight,
           wordBreak: options.wordBreak,
           whiteSpace: "normal",
