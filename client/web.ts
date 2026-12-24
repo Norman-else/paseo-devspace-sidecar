@@ -228,6 +228,7 @@ type DomWindowLike = {
     visibility?: string;
     opacity?: string;
     display?: string;
+    flexDirection?: string;
     fontFamily?: string;
     fontSize?: string;
     fontWeight?: string;
@@ -455,33 +456,74 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
    */
   const syncSidebarBranchRows = () => {
     if (!doc.querySelectorAll) return;
-    const badgeNodes = doc.querySelectorAll('[aria-label^="本机分支："], [aria-label^="Host branch: "]');
     const keepHidden = new Set<DomElementLike>();
     const keepReordered = new Set<DomElementLike>();
     const byBadgeLabel = new Map<string, WorkspaceHoverEntry[]>();
+    const byVisibleLabel = new Map<string, WorkspaceHoverEntry[]>();
     for (const entry of entries.values()) {
-      const list = byBadgeLabel.get(entry.badgeAccessibilityLabel) ?? [];
-      list.push(entry);
-      byBadgeLabel.set(entry.badgeAccessibilityLabel, list);
+      if (entry.badgeAccessibilityLabel) {
+        const list = byBadgeLabel.get(entry.badgeAccessibilityLabel) ?? [];
+        list.push(entry);
+        byBadgeLabel.set(entry.badgeAccessibilityLabel, list);
+      }
+      if (entry.badgeLabel) {
+        const list = byVisibleLabel.get(entry.badgeLabel) ?? [];
+        list.push(entry);
+        byVisibleLabel.set(entry.badgeLabel, list);
+      }
     }
 
-    for (let i = 0; i < badgeNodes.length; i++) {
-      const badgeEl = badgeNodes[i];
-      if (!badgeEl || !badgeEl.isConnected) continue;
-      const aria = badgeEl.getAttribute?.("aria-label") ?? "";
-      const matchingEntries = byBadgeLabel.get(aria);
-      if (!matchingEntries?.length) continue;
+    const candidates: Array<{ el: DomElementLike; entries: WorkspaceHoverEntry[] }> = [];
+    const seenEl = new Set<DomElementLike>();
 
-      // Walk up 1..3 levels to find the sidebar meta-line flex row that also contains the host chip (or sibling chips).
+    // 1. Primary lookup via aria-label / title if Paseo forwards accessibilityLabel to DOM.
+    const ariaNodes = doc.querySelectorAll(
+      '[aria-label^="本机分支："], [aria-label^="Host branch: "], [title^="本机分支："], [title^="Host branch: "]',
+    );
+    for (let i = 0; i < ariaNodes.length; i++) {
+      const el = ariaNodes[i];
+      if (!el || !el.isConnected || seenEl.has(el)) continue;
+      const key = el.getAttribute?.("aria-label") || el.getAttribute?.("title") || "";
+      const matched = byBadgeLabel.get(key);
+      if (matched?.length) {
+        seenEl.add(el);
+        candidates.push({ el, entries: matched });
+      }
+    }
+
+    // 2. Fallback lookup by exact badge text inside the left sidebar when WorkspaceRowBadge does not emit aria-label.
+    if (candidates.length === 0 && byVisibleLabel.size > 0) {
+      const allLeaves = doc.querySelectorAll("div, span");
+      for (let i = 0; i < allLeaves.length; i++) {
+        const el = allLeaves[i];
+        if (!el || !el.isConnected || seenEl.has(el)) continue;
+        if (el.children && el.children.length > 0) continue;
+        if (el.closest?.("[data-host-desk-hover-card], [data-testid='agent-chat-scroll']")) continue;
+        const text = (el.textContent ?? "").trim();
+        if (!text) continue;
+        const matched = byVisibleLabel.get(text);
+        if (!matched?.length) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.left > 420) continue;
+        seenEl.add(el);
+        candidates.push({ el, entries: matched });
+      }
+    }
+
+    for (const { el: badgeEl, entries: matchingEntries } of candidates) {
+      // Walk up to the tightest horizontal flex row (`flex-direction: row`) containing both this badge and the host chip.
       let childInMetaRow: DomElementLike = badgeEl;
       let metaRow: DomElementLike | null = null;
       let probe: DomElementLike | null = badgeEl.parentElement ?? null;
-      for (let up = 0; up < 4 && probe; up++) {
+      for (let up = 0; up < 8 && probe; up++) {
         const text = (probe.textContent ?? "").replace(/\s+/g, " ").trim();
         const hasHost = matchingEntries.some((e) => e.hostLabel && text.includes(e.hostLabel));
         if (hasHost && (probe.children?.length ?? 0) >= 2) {
-          metaRow = probe;
-          break;
+          const cs = win.getComputedStyle?.(probe);
+          if (!cs || cs.flexDirection === "row" || cs.flexDirection === "row-reverse") {
+            metaRow = probe;
+            break;
+          }
         }
         childInMetaRow = probe;
         probe = probe.parentElement ?? null;

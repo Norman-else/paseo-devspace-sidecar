@@ -127,7 +127,7 @@ test("formatHostBranchBadge shows clean branch for matching project, preserves b
     },
     { paseoProjectName: "Navi" },
   );
-  assert.equal(detached?.label, "Navi-detached");
+  assert.equal(detached?.label, "detached");
   assert.equal(detached?.tone, "info");
 });
 
@@ -319,6 +319,7 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
+      badgeLabel: "master",
       badgeAccessibilityLabel: "Host branch: master",
       items: [{ branchLabel: "master", macPath: "~/PersonalRepos/Navi", worktree: false, tone: "success" }],
       colors,
@@ -329,6 +330,7 @@ test("matchWorkspaceHoverEntry matches the exact hovered workspace tooltip by ti
       name: "Navi",
       shortDir: "~/Workspaces/Navi",
       hostLabel: "US VPS Claude",
+      badgeLabel: "feat/chat-reply-feedback +1",
       badgeAccessibilityLabel: "Host branch: Navi · feat/chat-reply-feedback (+1)",
       items: [
         { branchLabel: "Navi · feat/chat-reply-feedback", macPath: "~/.devspace/worktrees/Navi-3e48aae1", worktree: true, tone: "info" },

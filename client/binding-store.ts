@@ -160,7 +160,7 @@ export function formatHostBranchBadge(
   const primary = ordered[0];
   if (!primary) return null;
 
-  const primaryBranch = primary.branch?.trim() || pathBasename(primary.root) || "";
+  const primaryBranch = primary.branch?.trim() || (primary.worktree ? "detached" : pathBasename(primary.root)) || "";
   if (!primaryBranch) return null;
 
   const extraCount = Math.max(0, ordered.length - 1);
@@ -178,7 +178,7 @@ export function formatHostBranchBadge(
     repo.worktree || !/^(?:main|master)$/i.test(branchText) ? "info" : "success";
 
   const items: FormattedRepoItem[] = ordered.map((repo) => {
-    const branchText = repo.branch?.trim() || pathBasename(repo.root) || "";
+    const branchText = repo.branch?.trim() || (repo.worktree ? "detached" : pathBasename(repo.root)) || "";
     const sameProject = !repo.repoName || matchesPaseoProject(repo.repoName, options);
     const branchLabel =
       ordered.length > 1
