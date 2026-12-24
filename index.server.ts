@@ -16,7 +16,9 @@ import { RemoteSources } from "./server/remote-sources";
 import { TaskBaselines } from "./server/task-baselines";
 import { mergeOptionsRpc, mergePrRpc, mergeStatusRpc, threadsRpc, checkDetailRpc, contextRpc, checkpointRpc } from "./shared/diff";
 import {
+  connectListKeysRpc,
   connectPairingBundleRpc,
+  connectPickIdentityFileRpc,
   connectRemoveSourceRpc,
   connectSaveRemoteRpc,
   connectSaveServersRpc,
@@ -31,6 +33,9 @@ import {
   applyServerAliasesConfig,
   buildConnectStatus,
   buildPairingBundleResponse,
+  discoverLocalSshKeys,
+  normalizedPlatform,
+  pickLocalIdentityFile,
   setupLocalTunnelAndRemote,
   testLocalBridge,
   testRemoteSource,
@@ -183,6 +188,19 @@ export default function contribute(server: PluginServerContext) {
     await saveConfig(next);
     const fresh = await reloadRuntime();
     return { desktopCommanderServers: [...(fresh.config.desktopCommanderServers ?? [])] };
+  });
+  server.handle(connectListKeysRpc, async () => {
+    const rt = await getRuntime();
+    if (rt.config.mode !== "local") return { keys: [], canPickFile: false };
+    const platform = normalizedPlatform();
+    return {
+      keys: await discoverLocalSshKeys(),
+      canPickFile: platform === "darwin" || platform === "win32",
+    };
+  });
+  server.handle(connectPickIdentityFileRpc, async () => {
+    const rt = await getRuntime();
+    return pickLocalIdentityFile(rt.config);
   });
   server.handle(connectSetupTunnelRpc, async (input) => {
     const rt = await getRuntime();

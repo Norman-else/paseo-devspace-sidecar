@@ -203,6 +203,27 @@ export const connectSaveServersRpc = defineRpc({
   }),
 });
 
+export const connectListKeysRpc = defineRpc({
+  name: "connect.list-keys",
+  input: z.object({}),
+  output: z.object({
+    keys: z.array(z.object({
+      label: z.string(),
+      path: z.string(),
+    })),
+    canPickFile: z.boolean(),
+  }),
+});
+
+export const connectPickIdentityFileRpc = defineRpc({
+  name: "connect.pick-identity-file",
+  input: z.object({}),
+  output: z.object({
+    path: z.string().nullable(),
+    canceled: z.boolean(),
+  }),
+});
+
 export const connectSetupTunnelRpc = defineRpc({
   name: "connect.setup-tunnel",
   input: z.object({

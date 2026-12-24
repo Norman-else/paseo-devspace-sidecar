@@ -4,7 +4,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import {
+  connectListKeysRpc,
   connectPairingBundleRpc,
+  connectPickIdentityFileRpc,
   connectRemoveSourceRpc,
   connectSaveRemoteRpc,
   connectSaveServersRpc,
@@ -153,6 +155,8 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const saveRemoteCall = useRpc(connectSaveRemoteRpc);
   const removeSourceCall = useRpc(connectRemoveSourceRpc);
   const saveServersCall = useRpc(connectSaveServersRpc);
+  const listKeysCall = useRpc(connectListKeysRpc);
+  const pickKeyCall = useRpc(connectPickIdentityFileRpc);
   const setupTunnelCall = useRpc(connectSetupTunnelRpc);
 
   const statusQuery = useQuery({
@@ -164,6 +168,13 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const status = statusQuery.data;
   // Remote VPS view when already in remote mode, or on Linux (typical VPS before first pairing).
   const isVpsSide = status?.mode === "remote" || status?.platform === "linux";
+
+  const keysQuery = useQuery({
+    queryKey: ["host-desk-connect-keys", host.id],
+    queryFn: () => listKeysCall({}),
+    enabled: !!status && !isVpsSide && status.mode === "local",
+    retry: false,
+  });
 
   const [testing, setTesting] = useState(false);
   const [healthByEndpoint, setHealthByEndpoint] = useState<Record<string, SourceHealth>>({});
@@ -179,6 +190,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
   const [sshHost, setSshHost] = useState("");
   const [sshPort, setSshPort] = useState("");
   const [identityFile, setIdentityFile] = useState("");
+  const [pickingKey, setPickingKey] = useState(false);
   const [tunnelPort, setTunnelPort] = useState("");
   const [settingUpTunnel, setSettingUpTunnel] = useState(false);
   const [tunnelOutcome, setTunnelOutcome] = useState<{ ok: boolean; text: string } | null>(null);
@@ -289,6 +301,20 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
       toast.error(translateBackend(error instanceof Error ? error.message : t("connectActionFailed")));
     } finally {
       setCopyingBundle(false);
+    }
+  };
+
+  const pickKeyFile = async () => {
+    setPickingKey(true);
+    try {
+      const res = await pickKeyCall({});
+      if (!res.canceled && res.path) {
+        setIdentityFile(res.path);
+      }
+    } catch (error) {
+      toast.error(translateBackend(error instanceof Error ? error.message : t("connectActionFailed")));
+    } finally {
+      setPickingKey(false);
     }
   };
 
@@ -611,7 +637,7 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                   placeholder={t("connectSshHostPlaceholder")}
                   colors={colors}
                 />
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "flex-end" }}>
                   <View style={{ flex: 3, minWidth: 180 }}>
                     <Field
                       label={t("connectIdentityFileLabel")}
@@ -621,7 +647,16 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                       colors={colors}
                     />
                   </View>
-                  <View style={{ flex: 1, minWidth: 90 }}>
+                  {keysQuery.data?.canPickFile !== false ? (
+                    <Button
+                      label={pickingKey ? t("connectPickingFile") : t("connectChooseFile")}
+                      icon="FolderOpen"
+                      colors={colors}
+                      disabled={pickingKey}
+                      onPress={() => void pickKeyFile()}
+                    />
+                  ) : null}
+                  <View style={{ flex: 1, minWidth: 80, maxWidth: 110 }}>
                     <Field
                       label={t("connectSshPortLabel")}
                       value={sshPort}
@@ -631,6 +666,38 @@ export function HostConnectView({ host, theme }: { host: { id: string }; theme: 
                     />
                   </View>
                 </View>
+                {keysQuery.data?.keys.length ? (
+                  <View style={{ gap: 5 }}>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("connectDetectedKeys")}</Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {keysQuery.data.keys.map((keyItem) => {
+                        const selected = identityFile.trim() === keyItem.path;
+                        return (
+                          <Pressable
+                            key={keyItem.path}
+                            accessibilityRole="button"
+                            onPress={() => setIdentityFile(selected ? "" : keyItem.path)}
+                            style={({ pressed }) => ({
+                              paddingHorizontal: 8,
+                              paddingVertical: 4,
+                              borderRadius: 999,
+                              borderWidth: 1,
+                              borderColor: selected ? colors.accent : colors.border,
+                              backgroundColor: selected ? colors.surface2 : colors.surface0,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4,
+                              opacity: pressed ? 0.75 : 1,
+                            })}
+                          >
+                            <Icon name="KeyRound" size={11} color={selected ? colors.accent : colors.foregroundMuted} />
+                            <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: 11 }}>{keyItem.label}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                   <Button
                     label={settingUpTunnel ? t("connectSettingUp") : t("connectAutoButton")}

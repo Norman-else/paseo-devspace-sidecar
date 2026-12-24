@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +16,7 @@ import {
   applyServerAliasesConfig,
   buildConnectStatus,
   buildPairingBundleResponse,
+  discoverLocalSshKeys,
   parseSshTargetOptions,
 } from "../server/connect.ts";
 import { loadConfig, saveConfig, type Config } from "../server/config.ts";
@@ -188,4 +189,24 @@ test("parseSshTargetOptions accepts user@IP, SSH port, and tilde identity key pa
   assert.throws(() => parseSshTargetOptions({ sshHost: "-oProxyCommand=evil" }, { checkIdentityExists: false }), /valid VPS address/);
   assert.throws(() => parseSshTargetOptions({ sshHost: "ubuntu@1.2.3.4; rm -rf /" }, { checkIdentityExists: false }), /valid VPS address/);
   assert.throws(() => parseSshTargetOptions({ sshHost: "ubuntu@1.2.3.4", sshPort: 70000 }, { checkIdentityExists: false }), /SSH port/);
+});
+
+test("discoverLocalSshKeys detects genuine private keys in ~/.ssh and ~/Pem while skipping public keys and non-keys", async () => {
+  const home = await mkdtemp(join(tmpdir(), "host-desk-keys-"));
+  try {
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    await mkdir(join(home, "Pem"), { recursive: true });
+    await mkdir(join(home, "Downloads"), { recursive: true });
+    await writeFile(join(home, ".ssh", "id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n", "utf8");
+    await writeFile(join(home, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAA\n", "utf8");
+    await writeFile(join(home, ".ssh", "known_hosts"), "1.2.3.4 ssh-ed25519 AAAA\n", "utf8");
+    await writeFile(join(home, ".ssh", "config"), "Host my-vps\n", "utf8");
+    await writeFile(join(home, "Pem", "vps.pem"), "-----BEGIN RSA PRIVATE KEY-----\nxyz\n", "utf8");
+    await writeFile(join(home, "Downloads", "cert.pem"), "-----BEGIN CERTIFICATE-----\nnot-a-key\n", "utf8");
+
+    const found = await discoverLocalSshKeys({ home, platform: "darwin" });
+    assert.deepEqual(found.map((k) => k.path).sort(), ["~/.ssh/id_ed25519", "~/Pem/vps.pem"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

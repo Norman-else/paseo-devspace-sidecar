@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -477,6 +477,129 @@ function runSsh(sshBin: string, sshTarget: string, sshBaseArgs: readonly string[
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
+}
+
+const SSH_IGNORED_FILES = new Set(["config", "known_hosts", "known_hosts.old", "authorized_keys", "environment", "rc", "agent.env"]);
+
+async function looksLikePrivateKey(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile() || info.size === 0 || info.size > 64 * 1024) return false;
+    const fh = await open(filePath, "r");
+    try {
+      const buf = Buffer.alloc(128);
+      const { bytesRead } = await fh.read(buf, 0, 128, 0);
+      const head = buf.subarray(0, bytesRead).toString("utf8");
+      return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(head);
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function discoverLocalSshKeys(
+  options?: { home?: string; platform?: NodeJS.Platform },
+): Promise<Array<{ label: string; path: string }>> {
+  const home = options?.home ?? homedir();
+  const platform = options?.platform ?? process.platform;
+  const results: Array<{ label: string; path: string }> = [];
+  const seen = new Set<string>();
+  const add = async (absPath: string) => {
+    const resolved = await realpath(absPath).catch(() => absPath);
+    const key = platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const homePrefix = home.endsWith("/") || home.endsWith("\\") ? home : `${home}${platform === "win32" ? "\\" : "/"}`;
+    const display = (platform === "win32" ? absPath.toLowerCase().startsWith(homePrefix.toLowerCase()) : absPath.startsWith(homePrefix))
+      ? `~/${absPath.slice(homePrefix.length).replace(/\\/g, "/")}`
+      : absPath;
+    results.push({ label: display, path: display });
+  };
+
+  // 1. Standard ~/.ssh directory (any private key file, excluding .pub and metadata files)
+  const sshDir = join(home, ".ssh");
+  try {
+    const entries = await readdir(sshDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".pub") || lower.endsWith(".bak") || SSH_IGNORED_FILES.has(lower)) continue;
+      const full = join(sshDir, entry.name);
+      if (await looksLikePrivateKey(full)) await add(full);
+    }
+  } catch { /* ~/.ssh missing */ }
+
+  // 2. Common key folders (~/Pem, ~/pem, ~/Downloads, ~/Desktop) for .pem / .key files only
+  for (const folder of ["Pem", "pem", "Downloads", "Desktop"]) {
+    const dir = join(home, folder);
+    try {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (!/\.(?:pem|key)$/i.test(entry.name)) continue;
+        const full = join(dir, entry.name);
+        if (await looksLikePrivateKey(full)) await add(full);
+      }
+    } catch { /* folder missing */ }
+  }
+
+  return results.slice(0, 12);
+}
+
+export async function pickLocalIdentityFile(config: Config): Promise<{ path: string | null; canceled: boolean }> {
+  if (config.mode !== "local") {
+    throw new Error("File picker is only available on the local computer.");
+  }
+  const platform = normalizedPlatform();
+  const home = homedir();
+  const defaultDir = existsSync(join(home, ".ssh")) ? join(home, ".ssh") : home;
+
+  if (platform === "darwin") {
+    try {
+      const script = [
+        "on run argv",
+        "  set defaultDir to POSIX file (item 1 of argv)",
+        "  set picked to choose file with prompt \"Select SSH private key\" default location defaultDir",
+        "  return POSIX path of picked",
+        "end run",
+      ].join("\n");
+      const { stdout } = await exec("/usr/bin/osascript", ["-e", script, defaultDir], {
+        encoding: "utf8",
+        timeout: 120000,
+      });
+      const picked = stdout.trim();
+      return picked ? { path: picked, canceled: false } : { path: null, canceled: true };
+    } catch (error) {
+      const stderr = String((error as { stderr?: string }).stderr ?? "");
+      if (/User canceled|-128/i.test(stderr)) return { path: null, canceled: true };
+      throw new Error("Unable to open the macOS file picker. You can still paste the key path manually.");
+    }
+  }
+
+  if (platform === "win32") {
+    const powershell = join(process.env.WINDIR ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select SSH private key'
+$dlg.InitialDirectory = $env:HOST_DESK_PICK_DIR
+$dlg.Filter = 'SSH Private Keys (*.pem;*.key;id_*)|*.pem;*.key;id_*|All Files (*.*)|*.*'
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dlg.FileName)
+}
+`;
+    const { stdout } = await exec(
+      powershell,
+      ["-NoProfile", "-STA", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")],
+      { encoding: "utf8", timeout: 120000, windowsHide: true, env: { ...process.env, HOST_DESK_PICK_DIR: defaultDir } },
+    );
+    const picked = stdout.trim();
+    return picked ? { path: picked, canceled: false } : { path: null, canceled: true };
+  }
+
+  throw new Error("Native file picker is supported on macOS and Windows.");
 }
 
 export async function setupLocalTunnelAndRemote(
