@@ -142,7 +142,7 @@ export function parseFileTarget(raw: string, options?: { decodeHref?: boolean })
   const normalized = normalizeSlashes(working.trim());
   if (!normalized || normalized === "." || normalized === ".." || /[\r\n\0]/.test(normalized)) return null;
 
-  const absolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
+  const absolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized) || normalized.startsWith("~/");
   const result: ParsedFileTarget = { raw: trimmed, path: normalized, absolute };
   if (lineStart !== undefined) result.lineStart = lineStart;
   if (lineEnd !== undefined) result.lineEnd = lineEnd;

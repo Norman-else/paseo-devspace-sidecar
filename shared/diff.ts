@@ -129,24 +129,41 @@ export type SessionTarget =
   | { provider: "devspace"; id: string; path?: string }
   | { provider: "desktop-commander"; path: string };
 
-/** Leading `cd /abs/path &&` in a command: agents often pass one workspace_id and work in another repo. */
+/** Leading `cd /abs/path &&` (or `cd ~/... &&`) in a command: agents often pass one workspace_id and work in another repo. */
 export function commandDirectory(command: unknown): string | undefined {
   if (typeof command !== "string") return undefined;
   const match = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;|\n|$)/.exec(command);
   const path = match?.[1] ?? match?.[2] ?? match?.[3];
-  return path && /^(\/|[A-Za-z]:[\\/])/.test(path) ? path.replace(/[\\/]+$/, "") : undefined;
+  return path && /^(\/|[A-Za-z]:[\\/]|~[\\/])/.test(path) ? path.replace(/[\\/]+$/, "") : undefined;
 }
 
 const SYSTEM_PREFIX = /^\/(?:bin|sbin|usr|etc|var\/log|proc|sys|dev|run|boot|lib|lib64)(?:\/|$)/;
-const HOST_PATH_TOKEN = /(?:^|[\s"'(=:])((?:\/(?:Users|Volumes|home|tmp|private\/tmp|opt|srv|mnt|workspace|workspaces)\/[^\s"'`|;&<>()]+|[A-Za-z]:[\\/][^\s"'`|;&<>()]+))/g;
+const HOST_PATH_TOKEN = /(?:^|[\s"'(=:])((?:\/(?:Users|Volumes|home|tmp|private\/tmp|opt|srv|mnt|workspace|workspaces)\/[^\s"'`|;&<>()]+|[A-Za-z]:[\\/][^\s"'`|;&<>()]+|~[\\/][^\s"'`|;&<>()]+))/g;
+
+const DESKTOP_COMMANDER_SIGNATURE_TOOLS = new Set([
+  "edit_block",
+  "start_process",
+  "interact_with_process",
+  "read_process_output",
+  "force_terminate",
+  "list_sessions",
+  "list_processes",
+  "start_search",
+  "get_more_search_results",
+  "stop_search",
+  "get_file_info",
+  "read_multiple_files",
+  "get_config",
+  "set_config_value",
+]);
 
 function normalizeAbsCandidate(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().replace(/^["']|["']$/g, "");
   if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
-  if (!trimmed.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(trimmed)) return null;
+  if (!trimmed.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(trimmed) && !/^~[\\/]/.test(trimmed)) return null;
   const clean = trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed) ? trimmed.replace(/[\\/]+$/, "") : trimmed;
-  if (clean === "/" || /^[A-Za-z]:[\\/]?$/.test(clean)) return null;
+  if (clean === "/" || clean === "~" || /^[A-Za-z]:[\\/]?$/.test(clean)) return null;
   if (SYSTEM_PREFIX.test(clean)) return null;
   return clean;
 }
@@ -183,11 +200,13 @@ function extractDesktopCommanderPaths(input: unknown): string[] {
     const clean = normalizeAbsCandidate(value);
     if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
   };
-  for (const key of ["cwd", "workingDirectory", "path", "file_path", "source", "destination", "directory", "dir"]) {
+  for (const key of ["cwd", "workingDirectory", "workdir", "worktreePath", "path", "filePath", "file_path", "source", "destination", "old_path", "new_path", "directory", "dir", "root"]) {
     add(obj[key]);
   }
-  if (Array.isArray(obj.paths)) {
-    for (const item of obj.paths) add(item);
+  for (const arrKey of ["paths", "filePaths"]) {
+    if (Array.isArray(obj[arrKey])) {
+      for (const item of obj[arrKey]) add(item);
+    }
   }
   for (const cmdKey of ["command", "cmd"]) {
     for (const p of commandPaths(obj[cmdKey])) add(p);
@@ -195,10 +214,38 @@ function extractDesktopCommanderPaths(input: unknown): string[] {
   return out;
 }
 
-function matchesDesktopCommander(name: string, mcpServer: string, aliases?: readonly string[]): boolean {
-  if (/desktop[-_]?commander/i.test(name) || /desktop[-_]?commander/i.test(mcpServer)) return true;
+function parseMcpToolIdentity(name: string, mcp: Record<string, unknown> | null): { server: string; tool: string } {
+  let server = typeof mcp?.server === "string" ? mcp.server.trim() : "";
+  let tool = typeof mcp?.tool === "string" ? mcp.tool.trim() : "";
+  if (!server || !tool) {
+    const mcpPrefix = /^mcp__([^_](?:.*?[^_])?)__(.+)$/i.exec(name);
+    if (mcpPrefix) {
+      server ||= mcpPrefix[1];
+      tool ||= mcpPrefix[2];
+    } else {
+      const colonSplit = /^([a-zA-Z0-9._-]+):([a-zA-Z0-9._-]+)$/.exec(name);
+      if (colonSplit) {
+        server ||= colonSplit[1];
+        tool ||= colonSplit[2];
+      }
+    }
+  }
+  return { server, tool };
+}
+
+function matchesDesktopCommander(
+  name: string,
+  server: string,
+  tool: string,
+  inferredServers: ReadonlySet<string>,
+  aliases?: readonly string[],
+): boolean {
+  if (/devspace/i.test(name) || /devspace/i.test(server)) return false;
+  if (/desktop[-_]?commander/i.test(name) || /desktop[-_]?commander/i.test(server)) return true;
+  const serverLower = server.toLowerCase();
+  if (serverLower && inferredServers.has(serverLower)) return true;
+  if ((server || /^mcp__/i.test(name)) && tool && DESKTOP_COMMANDER_SIGNATURE_TOOLS.has(tool.toLowerCase())) return true;
   if (!aliases?.length) return false;
-  const serverLower = mcpServer.toLowerCase();
   const nameLower = name.toLowerCase();
   for (const alias of aliases) {
     const clean = alias.trim().toLowerCase();
@@ -211,28 +258,56 @@ function matchesDesktopCommander(name: string, mcpServer: string, aliases?: read
 
 /** Only successful DevSpace or Desktop Commander tool calls may suggest a binding; ordinary prose is not authoritative. */
 export function sessionTargets(timeline: unknown, options?: SessionTargetOptions): SessionTarget[] {
+  const inferredDcServers = new Set<string>();
+  function scanServers(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    if (item.type === "tool_call") {
+      if (item.status && item.status !== "completed" && item.status !== "succeeded" || item.isError) return;
+      const name = String(item.name ?? item.toolName ?? item.tool_name ?? "");
+      const mcp = item.mcp && typeof item.mcp === "object" ? (item.mcp as Record<string, unknown>) : null;
+      const { server, tool } = parseMcpToolIdentity(name, mcp);
+      if (server && !/devspace/i.test(server) && tool && DESKTOP_COMMANDER_SIGNATURE_TOOLS.has(tool.toLowerCase())) {
+        inferredDcServers.add(server.toLowerCase());
+      }
+      return;
+    }
+    for (const nested of Object.values(item)) {
+      if (Array.isArray(nested)) nested.forEach(scanServers);
+      else if (nested && typeof nested === "object") scanServers(nested);
+    }
+  }
+  scanServers(timeline);
+
   const candidates: SessionTarget[] = [];
   function visit(value: unknown) {
     if (!value || typeof value !== "object") return;
     const item = value as Record<string, unknown>;
     const name = String(item.name ?? item.toolName ?? item.tool_name ?? "");
     const mcp = item.mcp && typeof item.mcp === "object" ? (item.mcp as Record<string, unknown>) : null;
-    const mcpServer = typeof mcp?.server === "string" ? mcp.server : "";
+    const { server: mcpServer, tool: mcpTool } = parseMcpToolIdentity(name, mcp);
     if (item.type === "tool_call") {
       if (item.status && item.status !== "completed" && item.status !== "succeeded" || item.isError) return;
       const detail = item.detail as Record<string, unknown> | undefined;
       const input = detail?.input ?? item.input ?? item.arguments;
       if (/devspace/i.test(name) || /devspace/i.test(mcpServer)) {
         const ids = workspaceFields(input);
-        const path = commandDirectory(input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined);
+        const path = commandDirectory(input && typeof input === "object" ? (input as Record<string, unknown>).command : detail?.command);
         // Commands can mention other workspaces. Their explicit target wins over any output or prose.
         if (ids.length) candidates.push(...ids.map((id) => path ? { provider: "devspace" as const, id, path } : { provider: "devspace" as const, id }));
         else if (/open_workspace$/.test(name)) candidates.push(...workspaceFields(detail?.output ?? item.result).map((id) => ({ provider: "devspace" as const, id })));
         return;
       }
-      if (matchesDesktopCommander(name, mcpServer, options?.desktopCommanderServers)) {
-        const paths = extractDesktopCommanderPaths(input);
+      if (matchesDesktopCommander(name, mcpServer, mcpTool, inferredDcServers, options?.desktopCommanderServers)) {
+        const seen = new Set<string>();
+        const paths = [
+          ...extractDesktopCommanderPaths(input),
+          ...extractDesktopCommanderPaths(detail),
+        ];
         for (const path of paths) {
+          const key = /^[A-Za-z]:[\\/]/.test(path) ? path.toLowerCase() : path;
+          if (seen.has(key)) continue;
+          seen.add(key);
           candidates.push({ provider: "desktop-commander", path });
         }
         return;
@@ -287,10 +362,23 @@ export function isWorktree(workspace: Pick<Workspace, "root" | "mode" | "worktre
   return workspace.worktree ?? (workspace.mode === "worktree" || worktreePath.test(workspace.root ?? ""));
 }
 const normPath = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
+const homeSubpath = (value: string): string | null => {
+  const clean = normPath(value);
+  if (clean.startsWith("~/")) return clean.slice(2);
+  const match = /^(?:\/(?:Users|home)|[A-Za-z]:\/Users)\/[^/]+\/(.+)$/i.exec(clean);
+  return match ? match[1] : null;
+};
 const within = (root: string, path: string) => {
   const base = normPath(root);
   const target = normPath(path);
   const ci = /^[A-Za-z]:\//.test(base) || /^[A-Za-z]:\//.test(target);
+  if (target.startsWith("~/")) {
+    const baseRel = homeSubpath(base);
+    if (!baseRel) return false;
+    const lhs = ci ? target.slice(2).toLowerCase() : target.slice(2);
+    const rhs = ci ? baseRel.toLowerCase() : baseRel;
+    return lhs === rhs || lhs.startsWith(rhs + "/");
+  }
   const lhs = ci ? target.toLowerCase() : target;
   const rhs = ci ? base.toLowerCase() : base;
   return lhs === rhs || lhs.startsWith(rhs + "/");

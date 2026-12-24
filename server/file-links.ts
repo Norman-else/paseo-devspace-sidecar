@@ -20,7 +20,7 @@ type LocalStatFn = (path: string) => Promise<"file" | "dir" | "missing">;
 
 const MAX_TURN_FILES = 12;
 const MAX_STAT_BATCH = 32;
-const PROJECT_HOST_ABSOLUTE = /^\/(?:Users|Volumes)\//;
+const PROJECT_HOST_ABSOLUTE = /^(?:\/(?:Users|Volumes)\/|~\/)/;
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:\//;
 
 function normalizeSlashes(value: string): string {
@@ -46,12 +46,21 @@ function isLegacyStatUnsupportedError(error: unknown): boolean {
   return /Invalid sidecar request/i.test(message);
 }
 
+function homeRelativePath(value: string): string | null {
+  const clean = normalizeSlashes(value);
+  if (clean.startsWith("~/")) return clean.slice(2);
+  const match = /^(?:\/(?:Users|home)|[A-Za-z]:\/Users)\/[^/]+\/(.+)$/i.exec(clean);
+  return match ? match[1] : null;
+}
+
 function matchWorkspacesForAbsolutePath(
   absPath: string,
   workspaces: readonly Workspace[],
   sessionIds: ReadonlySet<string>,
 ): Array<{ workspace: Workspace; relPath: string }> {
   const cleanTarget = normalizeSlashes(absPath);
+  const targetIsTilde = cleanTarget.startsWith("~/");
+  const targetHomeRel = targetIsTilde ? cleanTarget.slice(2) : null;
   const matches: Array<{ workspace: Workspace; relPath: string; rootLen: number; readOnly: boolean; inSession: boolean }> = [];
 
   for (const workspace of workspaces) {
@@ -61,14 +70,23 @@ function matchWorkspacesForAbsolutePath(
     for (const rawRoot of roots) {
       const cleanRoot = normalizeSlashes(rawRoot);
       const caseInsensitive = isWindowsPath(cleanRoot) || isWindowsPath(cleanTarget);
-      const targetCmp = caseInsensitive ? cleanTarget.toLowerCase() : cleanTarget;
-      const rootCmp = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
-
       let relPath: string | null = null;
-      if (targetCmp === rootCmp) {
-        relPath = "";
-      } else if (targetCmp.startsWith(`${rootCmp}/`)) {
-        relPath = cleanTarget.slice(cleanRoot.length + 1);
+      if (targetIsTilde && targetHomeRel !== null) {
+        const rootHomeRel = homeRelativePath(cleanRoot);
+        if (rootHomeRel !== null) {
+          const tCmp = caseInsensitive ? targetHomeRel.toLowerCase() : targetHomeRel;
+          const rCmp = caseInsensitive ? rootHomeRel.toLowerCase() : rootHomeRel;
+          if (tCmp === rCmp) relPath = "";
+          else if (tCmp.startsWith(`${rCmp}/`)) relPath = targetHomeRel.slice(rootHomeRel.length + 1);
+        }
+      } else {
+        const targetCmp = caseInsensitive ? cleanTarget.toLowerCase() : cleanTarget;
+        const rootCmp = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+        if (targetCmp === rootCmp) {
+          relPath = "";
+        } else if (targetCmp.startsWith(`${rootCmp}/`)) {
+          relPath = cleanTarget.slice(cleanRoot.length + 1);
+        }
       }
       if (relPath === null) continue;
       if (!bestForWs || cleanRoot.length > bestForWs.rootLen) {

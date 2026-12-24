@@ -7,10 +7,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { LocalDiff } from "../server/git.ts";
+import { configSchema } from "../server/config.ts";
 import { NativeGitCleanup } from "../server/native-worktree-cleanup.ts";
 import { TaskBaselines } from "../server/task-baselines.ts";
 import { publishTurnFiles, resolveFileTarget, type BridgeCaller } from "../server/file-links.ts";
 import { desktopCommanderPaths, hasHostSession, sessionTargets, sessionWorkspaces } from "../shared/diff.ts";
+import { parseFileTarget } from "../shared/file-links.ts";
 import { gitActionPrompt } from "../shared/git-actions.ts";
 import { commentBatchPrompt } from "../shared/comment-batch.ts";
 // @ts-expect-error ESM script helper has no .d.ts
@@ -180,7 +182,7 @@ test("Desktop Commander tool matching, custom server aliases, file links, and pr
       {
         item: {
           type: "tool_call",
-          name: "mcp__my-mac-fs__start_process",
+          name: "mcp__my-mac-fs__run_shell",
           status: "completed",
           detail: { input: { command: "cd /Users/norman/Repo/.claude/worktrees/wt1 && npm test" } },
         },
@@ -456,4 +458,138 @@ test("TaskBaselines persists per-agent baseSha for task changes across commits, 
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
+});
+
+test("Desktop Commander auto-detects arbitrary MCP aliases via signature tools, normalized detail shapes, tilde paths, and local config", async () => {
+  // 1. Local mode config accepts desktopCommanderServers.
+  const localCfg = configSchema.parse({
+    mode: "local",
+    port: 7677,
+    token: "t".repeat(40),
+    desktopCommanderServers: ["my-local-dc"],
+  });
+  assert.equal(localCfg.mode, "local");
+  if (localCfg.mode !== "local") throw new Error("unexpected mode");
+  assert.deepEqual(localCfg.desktopCommanderServers, ["my-local-dc"]);
+
+  // 2. Arbitrary MCP server alias (`mac-box`) is auto-detected from signature tool `edit_block`,
+  //    covering normalized Paseo `detail` shapes (`filePath`, `cwd`, `command`, `filePaths`) and `~/` paths,
+  //    while an unrelated MCP server (`other`) stays ignored.
+  const timeline = {
+    entries: [
+      {
+        item: {
+          type: "tool_call",
+          name: "mcp__mac-box__read_file",
+          mcp: { server: "mac-box", tool: "read_file" },
+          status: "completed",
+          detail: { type: "read", filePath: "~/Repos/app/src/index.ts" },
+        },
+      },
+      {
+        item: {
+          type: "tool_call",
+          name: "mcp__mac-box__edit_block",
+          mcp: { server: "mac-box", tool: "edit_block" },
+          status: "completed",
+          detail: { type: "edit", filePath: "/Users/alice/Repos/app/src/util.ts" },
+        },
+      },
+      {
+        item: {
+          type: "tool_call",
+          name: "mcp__mac-box__run",
+          mcp: { server: "mac-box", tool: "run" },
+          status: "completed",
+          detail: { type: "shell", command: "npm test", cwd: "~/Repos/app" },
+        },
+      },
+      {
+        item: {
+          type: "tool_call",
+          name: "mcp__other__read_file",
+          mcp: { server: "other", tool: "read_file" },
+          status: "completed",
+          detail: { type: "read", filePath: "/Users/alice/Secret/file.ts" },
+        },
+      },
+    ],
+  };
+
+  assert.equal(hasHostSession(timeline), true);
+  assert.deepEqual(desktopCommanderPaths(timeline), [
+    "~/Repos/app",
+    "/Users/alice/Repos/app/src/util.ts",
+    "~/Repos/app/src/index.ts",
+  ]);
+
+  const wsApp = {
+    id: "ws_dc_aaaaaaaaaaaa",
+    root: "/Users/alice/Repos/app",
+    sourceRoot: null,
+    mode: "direct",
+    provider: "desktop-commander" as const,
+    baseSha: null,
+    branch: "main",
+    worktree: false,
+    lastUsedAt: "2026-12-24T00:00:00Z",
+  };
+  // Tilde-only timeline still binds to `/Users/alice/Repos/app`.
+  const tildeOnlyTimeline = {
+    entries: [
+      {
+        item: {
+          type: "tool_call",
+          name: "mcp__desktop-commander__read_file",
+          status: "completed",
+          detail: { type: "read", filePath: "~/Repos/app/src/index.ts" },
+        },
+      },
+    ],
+  };
+  assert.deepEqual(sessionWorkspaces(tildeOnlyTimeline, [wsApp]).map((w) => w.id), [wsApp.id]);
+
+  // parseFileTarget & resolveFileTarget handle `~/Repos/app/src/index.ts:15` cleanly.
+  assert.deepEqual(parseFileTarget("~/Repos/app/src/index.ts:15"), {
+    raw: "~/Repos/app/src/index.ts:15",
+    path: "~/Repos/app/src/index.ts",
+    absolute: true,
+    lineStart: 15,
+  });
+
+  const request: BridgeCaller = async (input) => {
+    if (input.op === "register-paths") return [wsApp];
+    if (input.op === "catalog") return [wsApp];
+    if (input.op === "files-stat") {
+      return { entries: input.paths.map((p) => ({ path: p, kind: p === "src/index.ts" ? "file" : "missing" })) };
+    }
+    throw new Error(`unexpected op ${input.op}`);
+  };
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({ error: null, agent: { id: "ag_tilde", cwd: "/home/ubuntu" }, entries: tildeOnlyTimeline.entries }),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof resolveFileTarget>[0]["paseo"];
+
+  const resolved = await resolveFileTarget({
+    agentId: "ag_tilde",
+    rawTarget: "~/Repos/app/src/index.ts:15",
+    mode: "remote",
+    request,
+    paseo,
+    statLocal: async () => "missing",
+  });
+  assert.deepEqual(resolved, {
+    status: "found",
+    workspaceId: wsApp.id,
+    workspaceRoot: wsApp.root,
+    workspaceName: "app",
+    path: "src/index.ts",
+    kind: "file",
+    lineStart: 15,
+  });
 });

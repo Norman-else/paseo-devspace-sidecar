@@ -38,10 +38,13 @@ export default function contribute(server: PluginServerContext) {
       nativeCleanupDir: join(configDirectory, "cleanup-source"),
       extraRootSalt: config.token,
     });
+    targetOptions = config.desktopCommanderServers?.length
+      ? { desktopCommanderServers: config.desktopCommanderServers }
+      : undefined;
     const bridge = await startBridge(config, local);
     return {
       mode: config.mode,
-      targetOptions: undefined as SessionTargetOptions | undefined,
+      targetOptions,
       request: (input: BridgeRequest) => local.dispatch(input),
       close: () => new Promise<void>((resolve) => { bridge.closeAllConnections(); bridge.close(() => resolve()); }),
     };

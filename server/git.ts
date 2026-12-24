@@ -241,7 +241,10 @@ export class LocalDiff {
     const seenIds = new Set<string>();
     let mutated = false;
     for (const raw of paths.slice(0, 32)) {
-      const cleanRaw = raw.trim();
+      let cleanRaw = raw.trim();
+      if (cleanRaw.startsWith("~/") || cleanRaw.startsWith("~\\")) {
+        cleanRaw = join(homedir(), cleanRaw.slice(2));
+      }
       if (!cleanRaw || (!cleanRaw.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(cleanRaw))) continue;
       const existingDir = await this.nearestExistingDir(cleanRaw);
       if (!existingDir) continue;

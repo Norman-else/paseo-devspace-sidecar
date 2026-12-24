@@ -26,6 +26,7 @@ export const configSchema = z.discriminatedUnion("mode", [
     worktreeRoots: z.array(z.string().min(1).max(4096)).max(32).optional(),
     allowAnyLinkedWorktree: z.boolean().optional(),
     desktopCommanderConfigPath: z.string().min(1).optional(),
+    desktopCommanderServers: z.array(z.string().min(1).max(120)).max(16).optional(),
   }),
   remoteSourceSchema.extend({
     mode: z.literal("remote"),
