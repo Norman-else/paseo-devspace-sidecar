@@ -197,17 +197,13 @@ export function watchChatFileLinks(
 }
 
 type DomRectLike = { left: number; top: number; bottom: number; width: number; height: number };
-type DomStyleLike = Record<string, string> & {
-  setProperty?(name: string, value: string, priority?: string): void;
-  removeProperty?(name: string): void;
-};
 type DomElementLike = {
   nodeType: number;
   isConnected?: boolean;
   parentElement?: DomElementLike | null;
   textContent: string | null;
   children?: ArrayLike<DomElementLike>;
-  style: DomStyleLike;
+  style: Record<string, string>;
   setAttribute(name: string, value: string): void;
   appendChild(child: unknown): void;
   replaceChildren(...nodes: unknown[]): void;
@@ -215,7 +211,6 @@ type DomElementLike = {
   addEventListener?(type: string, listener: (event?: unknown) => void): void;
   closest?(selector: string): DomElementLike | null;
   querySelector?(selector: string): DomElementLike | null;
-  querySelectorAll?(selector: string): ArrayLike<DomElementLike>;
   getAttribute?(name: string): string | null;
   getBoundingClientRect(): DomRectLike;
 };
@@ -224,7 +219,6 @@ type DomDocumentLike = {
   body: DomElementLike | null;
   createElement(tag: string): DomElementLike;
   createElementNS(ns: string, tag: string): DomElementLike;
-  querySelectorAll?(selector: string): ArrayLike<DomElementLike>;
 };
 type DomWindowLike = {
   innerHeight?: number;
@@ -437,112 +431,8 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
   let activeWorkspaceId: string | null = null;
   let lastRenderKey = "";
   let hiddenRows: Array<{ el: DomElementLike; prevDisplay: string }> = [];
-  const hiddenSidebarBranchChips = new Map<DomElementLike, string>();
-  const reorderedSidebarBadges = new Map<DomElementLike, string>();
   let rafId: number | null = null;
   const pendingCandidates = new Set<DomElementLike>();
-
-  const restoreSidebarRowOverrides = () => {
-    for (const [el, prev] of hiddenSidebarBranchChips) {
-      if (el.isConnected) el.style.display = prev;
-    }
-    hiddenSidebarBranchChips.clear();
-    for (const [el, prev] of reorderedSidebarBadges) {
-      if (el.isConnected) el.style.order = prev;
-    }
-    reorderedSidebarBadges.clear();
-  };
-
-  /**
-   * For every sidebar row where Host Desk renders a Mac/PC branch badge:
-   * - Hides the duplicate native VPS branch chip (via `display: none`, React-safe) so users can
-   *   keep Paseo's global Branch toggle enabled for local-only workspaces.
-   * - Moves the Host Desk branch badge into the native branch slot (left of `US VPS Claude`) via CSS `order: -1`.
-   */
-  const syncSidebarBranchRows = () => {
-    if (!doc.querySelectorAll) return;
-    const keepHidden = new Set<DomElementLike>();
-    const keepReordered = new Set<DomElementLike>();
-
-    // Paseo's WorkspaceRowBadgeView renders `<div aria-label="本机分支：...">` directly inside `E.row`
-    // alongside `[data-testid="sidebar-workspace-branch"]` and `[data-testid^="host-badge-"]`.
-    const badgeNodes = doc.querySelectorAll(
-      '[aria-label^="本机分支："], [aria-label^="Host branch: "]',
-    );
-
-    for (let i = 0; i < badgeNodes.length; i++) {
-      const badgeEl = badgeNodes[i];
-      if (!badgeEl || !badgeEl.isConnected) continue;
-
-      let childInMetaRow: DomElementLike = badgeEl;
-      let metaRow: DomElementLike | null = null;
-      let probe: DomElementLike | null = badgeEl.parentElement ?? null;
-      for (let up = 0; up < 4 && probe; up++) {
-        const hasNativeSibling = Boolean(
-          probe.querySelector?.('[data-testid^="host-badge-"], [data-testid="sidebar-workspace-branch"]'),
-        );
-        if (hasNativeSibling) {
-          metaRow = probe;
-          break;
-        }
-        childInMetaRow = probe;
-        probe = probe.parentElement ?? null;
-      }
-      if (!metaRow) continue;
-
-      // Move our Host Desk branch badge into the native left branch slot (before `US VPS Claude`).
-      keepReordered.add(childInMetaRow);
-      if (!reorderedSidebarBadges.has(childInMetaRow)) {
-        reorderedSidebarBadges.set(childInMetaRow, childInMetaRow.style.order ?? "");
-      }
-      if (childInMetaRow.style.order !== "-1") {
-        if (childInMetaRow.style.setProperty) {
-          childInMetaRow.style.setProperty("order", "-1", "important");
-        } else {
-          childInMetaRow.style.order = "-1";
-        }
-      }
-
-      // Hide Paseo's duplicate native VPS branch chip on this exact row (React-safe `display: none`).
-      const nativeBranches = metaRow.querySelectorAll?.('[data-testid="sidebar-workspace-branch"]');
-      if (nativeBranches) {
-        for (let j = 0; j < nativeBranches.length; j++) {
-          const nativeBranch = nativeBranches[j];
-          if (!nativeBranch || nativeBranch === childInMetaRow) continue;
-          keepHidden.add(nativeBranch);
-          if (!hiddenSidebarBranchChips.has(nativeBranch)) {
-            hiddenSidebarBranchChips.set(nativeBranch, nativeBranch.style.display ?? "");
-          }
-          if (nativeBranch.style.display !== "none") {
-            if (nativeBranch.style.setProperty) {
-              nativeBranch.style.setProperty("display", "none", "important");
-            } else {
-              nativeBranch.style.display = "none";
-            }
-          }
-        }
-      }
-    }
-
-    for (const [el, prev] of [...hiddenSidebarBranchChips.entries()]) {
-      if (!keepHidden.has(el)) {
-        if (el.isConnected) {
-          if (prev) el.style.display = prev;
-          else el.style.removeProperty?.("display");
-        }
-        hiddenSidebarBranchChips.delete(el);
-      }
-    }
-    for (const [el, prev] of [...reorderedSidebarBadges.entries()]) {
-      if (!keepReordered.has(el)) {
-        if (el.isConnected) {
-          if (prev) el.style.order = prev;
-          else el.style.removeProperty?.("order");
-        }
-        reorderedSidebarBadges.delete(el);
-      }
-    }
-  };
 
   const restoreHiddenRows = () => {
     for (const item of hiddenRows) {
@@ -837,12 +727,9 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     rafId = null;
     if (!entries.size) {
       pendingCandidates.clear();
-      restoreSidebarRowOverrides();
       clearExt();
       return;
     }
-
-    syncSidebarBranchRows();
 
     if (activeTooltip) {
       const rect = isFloatingTooltipRect(win, activeTooltip);
@@ -910,7 +797,6 @@ export function createWorkspaceHoverTooltipController(instId: string): Workspace
     dispose() {
       if (rafId !== null) win.cancelAnimationFrame?.(rafId);
       observer.disconnect();
-      restoreSidebarRowOverrides();
       clearExt();
       entries.clear();
       pendingCandidates.clear();

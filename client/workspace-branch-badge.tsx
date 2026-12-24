@@ -26,10 +26,6 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
       ? formatted.items.map((item) => `${item.branchLabel}\0${item.root}\0${item.worktree ? 1 : 0}\0${item.tone}`).join("\n")
       : "";
 
-    const accessibilityLabel = formatted
-      ? t("sidebarHostBranchLabel", { branch: formatted.fullLabel })
-      : "";
-
     useEffect(() => {
       if (!hoverController) return;
       if (!info || !formatted || !workspace || !formatted.items.length) {
@@ -43,8 +39,6 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
         shortDir: shortenHomePath(workspace.directory),
         vpsBranch: workspace.branch,
         hostLabel: host.label,
-        badgeLabel: formatted.label,
-        badgeAccessibilityLabel: accessibilityLabel,
         items: formatted.items.map((item) => ({
           branchLabel: item.branchLabel,
           macPath: shortenHomePath(item.root),
@@ -67,7 +61,6 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
       hoverController,
       workspaceId,
       itemsKey,
-      accessibilityLabel,
       workspace?.title,
       workspace?.name,
       workspace?.directory,
@@ -87,7 +80,7 @@ export function createWorkspaceBranchBadge(store: HostBindingStore, hoverControl
         icon="GitBranch"
         label={formatted.label}
         tone={formatted.tone}
-        accessibilityLabel={accessibilityLabel}
+        accessibilityLabel={t("sidebarHostBranchLabel", { branch: formatted.fullLabel })}
       />
     );
   };
